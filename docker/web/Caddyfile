@@ -1,0 +1,24 @@
+# SITE_ADDRESS:
+#   lokal   -> :80 (HTTP biasa)
+#   produksi -> nama domain, mis. kelompok1.praktikum-web.example.com
+#               (Caddy otomatis mengurus sertifikat HTTPS Let's Encrypt;
+#                syaratnya DNS mengarah ke VPS dan port 80/443 terbuka)
+{$SITE_ADDRESS::80} {
+	encode gzip zstd
+
+	# API Laravel
+	handle /api/* {
+		reverse_proxy backend:80
+	}
+
+	# Gambar unggahan (storage Laravel)
+	handle /storage/* {
+		reverse_proxy backend:80
+	}
+
+	# Frontend statis
+	handle {
+		root * /srv
+		file_server
+	}
+}

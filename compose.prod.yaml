@@ -1,0 +1,7 @@
+# Mode SERVER / VPS (dipilih lewat COMPOSE_FILE di file .env)
+services:
+  web:
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"

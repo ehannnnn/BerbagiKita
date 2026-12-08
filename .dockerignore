@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+docs
+database
+*.md
+src/backend/.env
+src/backend/vendor
+src/backend/node_modules
+src/backend/storage/logs/*
+src/backend/storage/framework/cache/data/*
+src/backend/storage/framework/sessions/*
+src/backend/storage/framework/views/*
+src/frontend/node_modules
+src/frontend/assets/css/output.css

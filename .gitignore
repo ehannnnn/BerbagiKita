@@ -1,0 +1,15 @@
+# Rahasia
+.env
+src/backend/.env
+
+# Dependensi dan hasil build
+src/backend/vendor/
+src/backend/node_modules/
+src/frontend/node_modules/
+src/frontend/assets/css/output.css
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

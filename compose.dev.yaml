@@ -1,0 +1,32 @@
+# Mode LOKAL (dipilih lewat COMPOSE_FILE di file .env)
+services:
+  backend:
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+    volumes:
+      - ./src/backend:/var/www/html      # kode backend langsung terbaca
+
+  web:
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./src/frontend:/srv:ro           # frontend langsung terbaca (refresh browser)
+
+  # Tailwind otomatis membangun ulang CSS saat file HTML/JS berubah
+  tailwind:
+    image: node:22-alpine
+    container_name: berbagikita-tailwind
+    working_dir: /app
+    volumes:
+      - ./src/frontend:/app
+    command: sh -c "npm install && npm run watch"
+
+  # Alat bantu: menjalankan Composer tanpa memasang PHP di komputer
+  composer:
+    image: composer:2
+    profiles: ["tools"]
+    working_dir: /src
+    volumes:
+      - ./src:/src
+    entrypoint: ["composer"]
