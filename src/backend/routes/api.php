@@ -24,7 +24,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/donations', [DonationController::class, 'index']);
     Route::get('/donations/{donation}', [DonationController::class, 'show'])->whereNumber('donation');
 
-    // ---------------- Khusus Donatur ----------------
     Route::middleware('role:donatur')->group(function () {
         Route::post('/donations', [DonationController::class, 'store']);
         Route::post('/donations/{donation}/pay', [DonationController::class, 'pay'])->whereNumber('donation');
