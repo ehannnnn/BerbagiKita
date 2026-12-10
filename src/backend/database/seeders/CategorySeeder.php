@@ -2,14 +2,11 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use App\Models\Category;
 use Illuminate\Database\Seeder;
 
 class CategorySeeder extends Seeder
 {
-    /**
-     * Run the database seeds.
-     */
     public function run(): void
     {
         $categories = [
@@ -19,7 +16,7 @@ class CategorySeeder extends Seeder
             ['name' => 'Sosial dan Kemanusiaan', 'description' => 'Bantuan untuk kegiatan sosial dan kemanusiaan.'],
             ['name' => 'Lingkungan', 'description' => 'Kegiatan pelestarian dan perbaikan lingkungan.'],
         ];
- 
+
         foreach ($categories as $category) {
             Category::updateOrCreate(['name' => $category['name']], $category);
         }
