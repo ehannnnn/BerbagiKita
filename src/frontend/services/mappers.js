@@ -1,5 +1,5 @@
 import { slugify } from '../assets/js/utils.js';
-import { PAYMENT_METHODS } from '../data/mockData.js';
+import { PAYMENT_METHODS } from '../data/paymentMethods.js';
 
 export const DEFAULT_IMAGE = '/assets/images/campaign-sosial.jpg';
 

@@ -30,12 +30,42 @@ class CampaignController extends Controller
             'search' => ['nullable', 'string', 'max:100'],
             'category_id' => ['nullable', 'integer', 'exists:categories,id'],
             'status' => ['nullable', Rule::in(self::PUBLIC_STATUSES)],
+            'sort' => ['nullable', Rule::in([
+                'latest',
+                'most_funded',
+                'ending_soon',
+            ])],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
 
-        $statuses = $request->filled('status') ? [$request->query('status')] : self::PUBLIC_STATUSES;
+        $statuses = $request->filled('status')
+            ? [$request->query('status')]
+            : self::PUBLIC_STATUSES;
 
-        $query = $this->applyFilters($this->baseQuery()->whereIn('status', $statuses), $request)->latest();
+        $query = $this->applyFilters(
+            $this->baseQuery()->whereIn('status', $statuses),
+            $request
+        );
+
+        $sort = $request->query('sort', 'latest');
+
+        if ($sort === 'most_funded') {
+            $query->orderByDesc('total_collected');
+        } elseif ($sort === 'ending_soon') {
+            $query->orderBy('deadline');
+        } else {
+            $query->latest();
+        }
+
+        $sort = $request->query('sort', 'latest');
+
+        if ($sort === 'most_funded') {
+            $query->orderByDesc('total_collected');
+        } elseif ($sort === 'ending_soon') {
+            $query->orderBy('deadline');
+        } else {
+            $query->latest();
+        }
 
         return CampaignResource::collection(
             $query->paginate($request->integer('per_page', 9))->withQueryString()

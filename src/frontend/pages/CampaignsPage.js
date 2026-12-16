@@ -2,7 +2,7 @@ import { escapeHtml } from '../assets/js/utils.js';
 import { renderCampaignCard } from '../components/CampaignCard.js';
 import { Icons } from '../components/Icons.js';
 import { renderEmptyState, renderPagination, renderSearchBar } from '../components/UI.js';
-import { getCampaigns, getCategories } from '../data/store.js';
+import { getCampaignPage, getCategories } from '../data/store.js';
 import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js';
 
 const PER_PAGE = 6;
@@ -16,17 +16,22 @@ export async function renderCampaignsPage({ root, query }) {
   };
 
   async function draw() {
-    const categories = await getCategories();
-    const filtered = await getCampaigns({
-      search: state.search,
-      categoryId: state.categoryId,
-      sort: state.sort,
-    }).filter((c) => c.status !== 'draft');
+    const [categories, result] = await Promise.all([
+      getCategories(),
+      getCampaignPage({
+        search: state.search,
+        categoryId: state.categoryId,
+        sort: state.sort,
+        page: state.page,
+        perPage: PER_PAGE,
+      }),
+    ]);
 
-    const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
-    if (state.page > totalPages) state.page = totalPages;
-    const startIdx = (state.page - 1) * PER_PAGE;
-    const paginated = filtered.slice(startIdx, startIdx + PER_PAGE);
+    const paginated = result.data;
+    const totalPages = result.lastPage;
+    const totalCampaigns = result.total;
+
+    state.page = result.currentPage;
 
     const contentHtml = `
       <section class="bg-white border-b border-[#E6EAF0]">
@@ -96,7 +101,7 @@ export async function renderCampaignsPage({ root, query }) {
       <section class="bk-container py-10">
         <div class="flex items-center justify-between gap-4 mb-6">
           <p class="text-sm text-[#526071]">
-            Menampilkan <strong class="text-[#17243A]">${paginated.length}</strong> dari <strong class="text-[#17243A]">${filtered.length}</strong> kampanye
+            Menampilkan <strong class="text-[#17243A]">${paginated.length}</strong> dari <strong class="text-[#17243A]">${totalCampaigns}</strong> kampanye
           </p>
           ${(state.search || state.categoryId !== 'all') ? `
             <button type="button" id="reset-filters-btn" class="text-xs font-semibold text-[#087F70] hover:underline cursor-pointer">

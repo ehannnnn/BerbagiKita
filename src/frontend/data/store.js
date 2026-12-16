@@ -14,7 +14,7 @@ import { PAYMENT_METHODS } from './paymentMethods.js';
 
 const USER_KEY = 'berbagikita_user';
 const DEFAULT_IMAGE = '/assets/images/campaign-sosial.jpg';
-const CACHE_TTL_MS = 10 * 1000;
+const CACHE_TTL_MS = 60 * 1000;
 const MAX_PAGES = 40; // pengaman: 40 halaman x 50 baris
 
 // ==========================================
@@ -129,11 +129,20 @@ const cache = new Map();
 
 function cached(key, loader) {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise;
+
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+    return hit.promise;
+  }
+
+  if (hit) {
+    cache.delete(key);
+  }
+
   const promise = loader().catch((error) => {
     cache.delete(key);
     throw error;
   });
+  
   cache.set(key, { at: Date.now(), promise });
   return promise;
 }
@@ -412,6 +421,42 @@ export async function getCampaigns({ search = '', categoryId = '', status = '', 
 
   return list;
 }
+
+/**
+ * Mengambil kampanye berdasarkan halaman.
+ * Pagination, pencarian, filter, dan sorting dilakukan backend.
+ */
+export async function getCampaignPage({
+    search = '',
+    categoryId = 'all',
+    sort = 'latest',
+    page = 1,
+    perPage = 6,
+  } = {}) {
+    const params = new URLSearchParams({
+      page: String(page),
+      per_page: String(perPage),
+      sort,
+    });
+
+    if (search.trim()) {
+      params.set('search', search.trim());
+    }
+
+    if (categoryId && categoryId !== 'all') {
+      params.set('category_id', String(categoryId));
+    }
+
+    const res = await apiFetch(`/campaigns?${params}`);
+
+    return {
+      data: (res.data || []).map(mapCampaign),
+      currentPage: res.meta?.current_page || 1,
+      lastPage: res.meta?.last_page || 1,
+      total: res.meta?.total || 0,
+    };
+}
+
 
 export async function getCampaignById(id) {
   try {
