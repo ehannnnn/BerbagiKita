@@ -6,6 +6,7 @@ services:
       APP_DEBUG: "true"
     volumes:
       - ./src/backend:/var/www/html      # kode backend langsung terbaca
+      - /var/www/html/vendor
 
   web:
     ports:
@@ -20,6 +21,7 @@ services:
     working_dir: /app
     volumes:
       - ./src/frontend:/app
+      - /app/node_modules
     command: sh -c "npm install && npm run watch"
 
   # Alat bantu: menjalankan Composer tanpa memasang PHP di komputer
