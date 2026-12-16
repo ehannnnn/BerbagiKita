@@ -11,6 +11,18 @@ import {
 } from '../data/store.js';
 import { bindAdminLayout, renderAdminLayout } from '../layouts/AdminLayout.js';
 
+function formatChartAmount(amount) {
+  const num = Number(amount) || 0;
+  if (num === 0) return '0';
+  if (num >= 1_000_000) {
+    return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}jt`;
+  }
+  if (num >= 1_000) {
+    return `${Math.round(num / 1_000)}rb`;
+  }
+  return String(num);
+}
+
 export async function renderAdminDashboardPage({ root }) {
   const managerId = getCurrentUser()?.id ?? null;
   const [stats, series, campaigns, allTransactions] = await Promise.all([
@@ -137,7 +149,7 @@ export async function renderAdminDashboardPage({ root }) {
                   .map(
                     (p) => `
                   <circle cx="${p.x}" cy="${p.y}" r="5" fill="#FFFFFF" stroke="#00685B" stroke-width="2.5"/>
-                  <text x="${p.x}" y="${p.y - 10}" text-anchor="middle" fill="#131B2E" font-size="10" font-weight="700">${Math.round(p.item.amount / 1000000)}jt</text>
+                  <text x="${p.x}" y="${p.y - 10}" text-anchor="middle" fill="#131B2E" font-size="10" font-weight="700">${formatChartAmount(p.item.amount)}</text>
                   <text x="${p.x}" y="${chartH + 14}" text-anchor="middle" fill="#64748B" font-size="11" font-weight="600">${escapeHtml(p.item.label)}</text>
                 `
                   )

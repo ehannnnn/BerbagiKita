@@ -1,5 +1,5 @@
 import { escapeHtml, formatRupiah, getDaysRemaining } from '../assets/js/utils.js';
-import { getCurrentUser } from '../services/auth.js';
+import { getCurrentUser } from '../data/store.js';
 import { getCategoryIcon, Icons } from './Icons.js';
 import { renderStatusBadge } from './UI.js';
 

@@ -90,6 +90,7 @@ export async function renderAdminCampaignFormPage({ root, params }) {
             { value: 'closed', label: 'Selesai / Ditutup' },
           ];
   const todayStr = new Date().toISOString().slice(0, 10);
+  const isLocked = isEdit && existing?.status === 'closed';
 
   const initialCatName =
     categories.find((c) => Number(c.id) === Number(existing?.category_id || categories[0]?.id))?.name || 'Pendidikan';
@@ -110,6 +111,18 @@ export async function renderAdminCampaignFormPage({ root, params }) {
           <span>Kembali ke Kampanye Saya</span>
         </a>
       </div>
+
+      ${isLocked ? `
+        <div class="p-4 rounded-xl bg-[#FEF5E4] border border-[#F59E0B]/40 flex items-start gap-3 text-sm text-[#92400E]">
+          ${Icons.lock('w-5 h-5 shrink-0 mt-0.5 text-[#B45309]')}
+          <div>
+            <p class="font-bold">Kampanye Terkunci (Selesai / Ditutup)</p>
+            <p class="mt-0.5 text-xs leading-relaxed">
+              Kampanye yang telah mencapai target, melewati batas waktu, atau ditutup tidak dapat diubah maupun diperpanjang kembali.
+            </p>
+          </div>
+        </div>
+      ` : ''}
 
       <form id="admin-campaign-form" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start" novalidate>
         <!-- KOLOM KIRI: Form Detail Program (Figma 16:7533) -->
@@ -256,13 +269,17 @@ export async function renderAdminCampaignFormPage({ root, params }) {
 
           <!-- Aksi Simpan -->
           <div class="bk-card p-5 flex flex-col sm:flex-row items-center justify-end gap-2.5">
-            <a href="#/admin/campaigns" class="bk-btn bk-btn-soft w-full sm:w-auto">Batal</a>
-            ${renderButton({
-              type: 'submit',
-              label: isEdit ? 'Simpan Perubahan' : 'Simpan & Aktifkan',
-              variant: 'primary',
-              className: 'w-full sm:flex-1',
-            })}
+            ${isLocked
+              ? `<a href="#/admin/campaigns" class="bk-btn bk-btn-primary w-full">Kembali ke Daftar Kampanye</a>`
+              : `
+                <a href="#/admin/campaigns" class="bk-btn bk-btn-soft w-full sm:w-auto">Batal</a>
+                ${renderButton({
+                  type: 'submit',
+                  label: isEdit ? 'Simpan Perubahan' : 'Simpan & Aktifkan',
+                  variant: 'primary',
+                  className: 'w-full sm:flex-1',
+                })}
+              `}
           </div>
         </div>
       </form>
@@ -287,6 +304,18 @@ export async function renderAdminCampaignFormPage({ root, params }) {
   const previewCatEl = root.querySelector('#preview-cat-badge');
   const previewTargetEl = root.querySelector('#preview-target');
   const fileInput = root.querySelector('#camp-image-file');
+
+  if (isLocked) {
+    form.querySelectorAll('input, select, textarea, button').forEach((el) => {
+      el.disabled = true;
+      el.classList.add('opacity-60', 'cursor-not-allowed');
+    });
+    const uploadLabel = form.querySelector('label[for="camp-image-file"]');
+    if (uploadLabel) {
+      uploadLabel.classList.remove('hover:border-[#00685B]', 'hover:bg-[#E0F3EC]/30', 'cursor-pointer');
+      uploadLabel.classList.add('opacity-60', 'cursor-not-allowed');
+    }
+  }
 
   form.querySelector('#camp-title').addEventListener('input', (e) => {
     previewTitleEl.textContent = e.target.value.trim() || 'Judul Kampanye Baru Anda';
@@ -342,6 +371,7 @@ export async function renderAdminCampaignFormPage({ root, params }) {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isLocked) return;
     clearFormErrors(form);
 
     const title = form.querySelector('#camp-title').value.trim();
