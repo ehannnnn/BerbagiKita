@@ -60,6 +60,49 @@ class CampaignController extends Controller
         return new CampaignResource($model);
     }
 
+    /**
+     * Daftar donatur publik (donasi berhasil) sebuah kampanye.
+     * Nama disamarkan (BR-12): anonim -> "Hamba Allah (Anonim)", lainnya -> "Raka P.".
+     */
+    public function donors(Request $request, int $campaign): JsonResponse
+    {
+        StatusRefresher::run();
+
+        $model = Campaign::findOrFail($campaign);
+
+        $viewer = $request->user('sanctum');
+        $isOwner = $viewer && Gate::forUser($viewer)->allows('manage', $model);
+
+        if (! in_array($model->status, self::PUBLIC_STATUSES, true) && ! $isOwner) {
+            abort(404);
+        }
+
+        $query = Donation::query()
+            ->where('campaign_id', $model->id)
+            ->where('status', Donation::STATUS_SUCCESS);
+
+        $total = (clone $query)->count();
+
+        $donations = $query->with(['donor:id,name', 'payment:id,donation_id,paid_at'])
+            ->latest()
+            ->limit(50)
+            ->get();
+
+        return response()->json([
+            'data' => $donations->map(fn (Donation $d) => [
+                'id' => $d->id,
+                'display_name' => $d->is_anonymous
+                    ? 'Hamba Allah (Anonim)'
+                    : $this->maskName($d->donor?->name),
+                'amount' => (float) $d->amount,
+                'message' => $d->message,
+                'paid_at' => $d->payment?->paid_at?->toISOString(),
+                'created_at' => $d->created_at?->toISOString(),
+            ])->all(),
+            'meta' => ['total' => $total],
+        ]);
+    }
+
     public function mine(Request $request): AnonymousResourceCollection
     {
         StatusRefresher::run();
@@ -239,6 +282,27 @@ class CampaignController extends Controller
         ActivityLog::record($request->user()->id, 'campaign.delete', 'campaign', $id);
 
         return response()->json(['message' => 'Kampanye berhasil dihapus.']);
+    }
+
+    private function maskName(?string $name): string
+    {
+        $parts = preg_split('/\s+/', trim((string) $name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+        if (count($parts) === 0) {
+            return 'Donatur';
+        }
+
+        if (count($parts) === 1) {
+            $word = $parts[0];
+
+            return mb_strlen($word) <= 2
+                ? mb_substr($word, 0, 1).'***'
+                : mb_substr($word, 0, 2).'***';
+        }
+
+        $initials = array_map(fn ($p) => mb_substr($p, 0, 1).'.', array_slice($parts, 1));
+
+        return $parts[0].' '.implode(' ', $initials);
     }
 
     private function baseQuery(): Builder

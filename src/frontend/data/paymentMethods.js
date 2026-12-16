@@ -1,0 +1,47 @@
+export const PAYMENT_METHODS = [
+  {
+    id: 'Transfer Bank',
+    apiValue: 'transfer_bank',
+    label: 'Transfer Bank (Virtual Account)',
+    description: 'Verifikasi otomatis 1–2 menit dalam simulasi (BCA, Mandiri, BRI)',
+    accountLabel: 'Nomor Virtual Account',
+    accountNumber: '8801 9002 3847 1209',
+    bankName: 'Bank Mandiri / BCA / BRI Virtual Account',
+    instructions: [
+      'Buka aplikasi mobile banking atau ATM pilihan Anda.',
+      'Pilih menu Transfer > Virtual Account.',
+      'Masukkan nomor Virtual Account di atas dan periksa nominal donasi.',
+      'Konfirmasi transaksi, lalu tekan tombol "Saya Sudah Membayar".',
+    ],
+  },
+  {
+    id: 'E-Wallet',
+    apiValue: 'ewallet',
+    label: 'E-Wallet Instan',
+    description: 'Notifikasi langsung ke aplikasi GoPay, OVO, DANA, atau ShopeePay',
+    accountLabel: 'ID Pembayaran E-Wallet',
+    accountNumber: '0812-8800-2026',
+    bankName: 'BerbagiKita Digital Wallet',
+    instructions: [
+      'Buka aplikasi GoPay, OVO, DANA, atau ShopeePay.',
+      'Pilih menu Bayar / Transfer ke nomor tujuan di atas.',
+      'Pastikan nominal sesuai dengan ringkasan donasi.',
+      'Selesaikan otorisasi PIN, lalu tekan tombol "Saya Sudah Membayar".',
+    ],
+  },
+  {
+    id: 'QRIS',
+    apiValue: 'qris',
+    label: 'QRIS (Semua Pembayaran)',
+    description: 'Pindai dengan GoPay, OVO, ShopeePay, BCA, Livin, dll.',
+    accountLabel: 'Kode NMID QRIS',
+    accountNumber: 'ID102026008192',
+    bankName: 'QRIS Nasional BerbagiKita',
+    instructions: [
+      'Buka aplikasi m-banking atau e-wallet apa saja (GoPay, OVO, DANA, BCA, Livin, dsb).',
+      'Pilih menu Bayar atau Scan QRIS pada layar ponsel Anda.',
+      'Pindai atau unduh kode QR di samping, lalu konfirmasi merchant BerbagiKita.',
+      'Setelah selesai, klik tombol "Saya Sudah Membayar".',
+    ],
+  },
+];

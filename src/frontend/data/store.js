@@ -1,324 +1,387 @@
-import {
-  INITIAL_CAMPAIGNS,
-  INITIAL_CATEGORIES,
-  INITIAL_TRANSACTIONS,
-  INITIAL_USERS,
-  PAYMENT_METHODS,
-} from './mockData.js';
-import { getDaysRemaining, maskDonorName, slugify } from '../assets/js/utils.js';
-
-const STORAGE_KEY = 'berbagikita_state_v4';
-const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
-const MIN_DONATION = 10000;
-const MAX_DONATION = 1000000000;
-
-function clone(obj) {
-  return JSON.parse(JSON.stringify(obj));
-}
-
 /**
- * BR-04 & BR-11: pastikan setiap kampanye terikat ke akun Pengelola yang nyata.
- * Data seed lama memakai manager.id 1..6 padahal akun Pengelola demo hanya satu;
- * kampanye dengan manager.id yang bukan akun Pengelola dipetakan ke Pengelola utama.
+ * Lapisan data BerbagiKita — terhubung ke API Laravel (/api).
+ *
+ * Nama fungsi dipertahankan dari versi mock sebelumnya, tetapi semua fungsi
+ * yang menyentuh server kini ASYNC (kecuali getCurrentUser dan isCampaignOwner).
+ * Modul ini juga menerjemahkan bentuk data API -> bentuk yang dipakai UI:
+ *   - status kampanye : aktif -> 'active', selesai/ditutup -> 'closed', draft -> 'draft'
+ *   - id donasi di UI : kode referensi pembayaran (mis. BK-261216-AB12CD34)
+ *   - metode bayar    : transfer_bank/ewallet/qris <-> 'Transfer Bank'/'E-Wallet'/'QRIS'
  */
-function normalizeStateOwnership(data) {
-  if (!Array.isArray(data.users) || !Array.isArray(data.campaigns)) return data;
-  const primaryManager = data.users.find((u) => u.role === 'pengelola');
-  if (!primaryManager) return data;
-  data.campaigns.forEach((campaign) => {
-    if (!campaign.manager || typeof campaign.manager !== 'object') {
-      campaign.manager = { id: primaryManager.id, user_id: primaryManager.id, name: 'Tim BerbagiKita' };
-      return;
-    }
-    if (!campaign.manager.user_id) {
-      const legacyId = Number(campaign.manager.id);
-      const isManagerAccount = data.users.some(
-        (u) => u.role === 'pengelola' && Number(u.id) === legacyId
-      );
-      campaign.manager.user_id = isManagerAccount ? legacyId : Number(primaryManager.id);
-    }
-  });
-  return data;
-}
+import { apiFetch, ApiError, clearToken, getToken, setToken } from '../assets/js/api.js';
+import { slugify } from '../assets/js/utils.js';
+import { PAYMENT_METHODS } from './paymentMethods.js';
 
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.campaigns) && Array.isArray(parsed.categories)) {
-        if (!Array.isArray(parsed.activityLog)) parsed.activityLog = [];
-        return normalizeStateOwnership(parsed);
-      }
-    }
-  } catch {
-    // Abaikan jika localStorage korup atau tidak tersedia
-  }
-  const initial = {
-    users: clone(INITIAL_USERS),
-    categories: clone(INITIAL_CATEGORIES),
-    campaigns: clone(INITIAL_CAMPAIGNS),
-    transactions: clone(INITIAL_TRANSACTIONS),
-    activityLog: [],
-    currentUserId: null,
-  };
-  normalizeStateOwnership(initial);
-  saveState(initial);
-  return initial;
-}
+const USER_KEY = 'berbagikita_user';
+const DEFAULT_IMAGE = '/assets/images/campaign-sosial.jpg';
+const CACHE_TTL_MS = 10 * 1000;
+const MAX_PAGES = 40; // pengaman: 40 halaman x 50 baris
 
-function saveState(state) {
+// ==========================================
+// SESI PENGGUNA
+// ==========================================
+
+function readCachedUser() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    // Abaikan kuota storage
+    return null;
   }
 }
 
-let state = loadState();
+let currentUser = getToken() ? readCachedUser() : null;
 
-export function resetDemoData() {
-  state = {
-    users: clone(INITIAL_USERS),
-    categories: clone(INITIAL_CATEGORIES),
-    campaigns: clone(INITIAL_CAMPAIGNS),
-    transactions: clone(INITIAL_TRANSACTIONS),
-    activityLog: [],
-    currentUserId: state.currentUserId,
-  };
-  normalizeStateOwnership(state);
-  saveState(state);
+function normalizeUser(u) {
+  if (!u) return null;
+  return { id: u.id, name: u.name, email: u.email, role: u.role };
 }
 
-function logActivity(action, targetType = null, targetId = null) {
-  if (!Array.isArray(state.activityLog)) state.activityLog = [];
-  state.activityLog.unshift({
-    id: `LOG-${Date.now()}-${state.activityLog.length + 1}`,
-    user_id: state.currentUserId,
-    action,
-    target_type: targetType,
-    target_id: targetId,
-    created_at: new Date().toISOString(),
-  });
+function setCurrentUser(user) {
+  currentUser = normalizeUser(user);
+  try {
+    if (currentUser) localStorage.setItem(USER_KEY, JSON.stringify(currentUser));
+    else localStorage.removeItem(USER_KEY);
+  } catch {
+    // abaikan
+  }
 }
 
-export function getActivityLogs() {
-  return Array.isArray(state.activityLog) ? [...state.activityLog] : [];
+/** Hapus sesi lokal (token + pengguna + cache). Dipakai saat logout / 401. */
+export function clearSession() {
+  clearToken();
+  setCurrentUser(null);
+  invalidateCache();
 }
-
-// ==========================================
-// AUTHENTICATION SIMULATION
-// ==========================================
 
 export function getCurrentUser() {
-  if (!state.currentUserId) return null;
-  return state.users.find((u) => u.id === state.currentUserId) || null;
+  return currentUser;
 }
 
-export function loginUser({ email, password }) {
-  const normalized = String(email || '').trim().toLowerCase();
-  const user = state.users.find(
-    (u) => u.email.toLowerCase() === normalized && u.password === password
-  );
-  if (!user) {
-    return { ok: false, message: 'Email atau kata sandi tidak sesuai. Silakan periksa kembali.' };
+/** Dipanggil sekali saat aplikasi dimulai: validasi token ke /api/me. */
+export async function initAuth() {
+  if (!getToken()) {
+    setCurrentUser(null);
+    return;
   }
-  state.currentUserId = user.id;
-  logActivity('login', 'user', user.id);
-  saveState(state);
-  return { ok: true, user };
-}
-
-export function quickLoginAs(role) {
-  const user = state.users.find((u) => u.role === role);
-  if (!user) return null;
-  state.currentUserId = user.id;
-  saveState(state);
-  return user;
-}
-
-export function registerUser({ name, email, phone, password }) {
-  const normalized = String(email || '').trim().toLowerCase();
-  if (state.users.some((u) => u.email.toLowerCase() === normalized)) {
-    return { ok: false, message: 'Email sudah terdaftar. Silakan masuk dengan akun Anda.' };
+  try {
+    const res = await apiFetch('/me');
+    setCurrentUser(res.user);
+  } catch (error) {
+    if (error.status === 401) clearSession();
+    // Kegagalan jaringan: pertahankan pengguna dari cache agar UI tetap tampil.
   }
-  const nextId = state.users.reduce((max, u) => Math.max(max, u.id), 0) + 1;
-  const newUser = {
-    id: nextId,
-    name: String(name).trim(),
-    email: normalized,
-    phone: String(phone).trim(),
-    password,
-    role: 'donatur',
+}
+
+function fail(error) {
+  if (error instanceof ApiError) {
+    return { ok: false, message: error.message, fieldErrors: error.fieldErrors || {}, status: error.status };
+  }
+  throw error;
+}
+
+export async function loginUser({ email, password }) {
+  try {
+    const res = await apiFetch('/login', { method: 'POST', json: { email: String(email || '').trim(), password } });
+    setToken(res.token);
+    setCurrentUser(res.user);
+    invalidateCache();
+    return { ok: true, user: currentUser };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function registerUser({ name, email, password }) {
+  try {
+    const res = await apiFetch('/register', {
+      method: 'POST',
+      json: {
+        name: String(name || '').trim(),
+        email: String(email || '').trim(),
+        password,
+        password_confirmation: password,
+      },
+    });
+    setToken(res.token);
+    setCurrentUser(res.user);
+    invalidateCache();
+    return { ok: true, user: currentUser };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function logoutUser() {
+  try {
+    if (getToken()) await apiFetch('/logout', { method: 'POST' });
+  } catch {
+    // Token mungkin sudah tidak valid di server; sesi lokal tetap dibersihkan.
+  }
+  clearSession();
+}
+
+// ==========================================
+// UTILITAS: CACHE & PAGINASI
+// ==========================================
+
+const cache = new Map();
+
+function cached(key, loader) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise;
+  const promise = loader().catch((error) => {
+    cache.delete(key);
+    throw error;
+  });
+  cache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+export function invalidateCache() {
+  cache.clear();
+}
+
+/** Ambil semua halaman dari endpoint berpaginasi Laravel. */
+async function fetchAll(path, params = {}) {
+  const items = [];
+  let page = 1;
+  let lastPage = 1;
+  do {
+    const qs = new URLSearchParams({ ...params, per_page: '50', page: String(page) });
+    const res = await apiFetch(`${path}?${qs}`);
+    items.push(...(res.data || []));
+    lastPage = res.meta?.last_page || 1;
+    page += 1;
+  } while (page <= lastPage && page <= MAX_PAGES);
+  return items;
+}
+
+// ==========================================
+// MAPPER: API -> bentuk UI
+// ==========================================
+
+function normalizeImageUrl(url) {
+  if (!url) return DEFAULT_IMAGE;
+  // Jadikan relatif (/storage/...) agar tetap benar di domain/port mana pun.
+  const idx = String(url).indexOf('/storage/');
+  return idx >= 0 ? String(url).slice(idx) : url;
+}
+
+function iconForCategory(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.includes('pendidikan')) return 'book';
+  if (n.includes('kesehatan')) return 'medical';
+  if (n.includes('bencana')) return 'disaster';
+  if (n.includes('lingkungan')) return 'leaf';
+  if (n.includes('sosial') || n.includes('kemanusiaan')) return 'social';
+  return 'heart';
+}
+
+const CAMPAIGN_STATUS_FROM_API = { draft: 'draft', aktif: 'active', selesai: 'closed', ditutup: 'closed' };
+
+function mapCategory(c) {
+  return {
+    id: c.id,
+    name: c.name,
+    slug: slugify(c.name),
+    description: c.description || '',
+    icon: iconForCategory(c.name),
+    campaigns_count: Number(c.campaigns_count || 0),
   };
-  state.users.push(newUser);
-  state.currentUserId = newUser.id;
-  logActivity('register', 'user', newUser.id);
-  saveState(state);
-  return { ok: true, user: newUser };
 }
 
-export function logoutUser() {
-  if (state.currentUserId) logActivity('logout', 'user', state.currentUserId);
-  state.currentUserId = null;
-  saveState(state);
-}
+function mapCampaign(c) {
+  const description = c.description || '';
+  const category = c.category
+    ? { id: c.category.id, name: c.category.name, icon: iconForCategory(c.category.name) }
+    : { id: 0, name: 'Umum', icon: 'heart' };
+  const updates = Array.isArray(c.updates) ? c.updates : [];
 
-// ==========================================
-// CATEGORIES
-// ==========================================
-
-export function getCategories() {
-  return state.categories.map((cat) => ({
-    ...cat,
-    campaigns_count: state.campaigns.filter((c) => Number(c.category_id) === Number(cat.id)).length,
-  }));
-}
-
-export function getCategoryById(id) {
-  return state.categories.find((c) => Number(c.id) === Number(id)) || null;
-}
-
-export function createCategory({ name, description, icon = 'heart' }) {
-  const user = getCurrentUser();
-  if (!user || user.role !== 'pengelola') return null;
-  const nextId = state.categories.reduce((max, c) => Math.max(max, c.id), 0) + 1;
-  const item = {
-    id: nextId,
-    name: String(name).trim(),
-    slug: slugify(name),
-    description: String(description).trim(),
-    icon,
+  return {
+    id: c.id,
+    code: `CMP-${String(c.id).padStart(4, '0')}`,
+    title: c.title,
+    slug: c.slug,
+    category_id: category.id,
+    category,
+    description,
+    short_description: description.replace(/\s+/g, ' ').trim().slice(0, 140),
+    lead_quote: '',
+    story_sections: [],
+    gallery: [],
+    faqs: [],
+    image_url: normalizeImageUrl(c.image_url),
+    has_image: Boolean(c.image_url),
+    target_amount: Number(c.target_amount) || 0,
+    total_collected: Number(c.total_collected) || 0,
+    donors_count: Number(c.donors_count) || 0,
+    progress_percent: Number(c.progress_percent) || 0,
+    deadline: c.deadline,
+    start_date: String(c.created_at || '').slice(0, 10),
+    status: CAMPAIGN_STATUS_FROM_API[c.status] || c.status,
+    api_status: c.status,
+    manager: c.manager
+      ? {
+          id: c.manager.id,
+          user_id: c.manager.id,
+          name: c.manager.name,
+          verified: true, // akun Pengelola disiapkan administrator (BR-03)
+          location: '',
+          description: '',
+        }
+      : null,
+    updates: updates.map((u, idx) => ({
+      id: u.id,
+      stage: `Kabar #${updates.length - idx}`,
+      title: u.title,
+      content: u.content,
+      created_at: u.created_at,
+    })),
+    created_at: c.created_at,
   };
-  state.categories.push(item);
-  logActivity('category_create', 'category', item.id);
-  saveState(state);
-  return item;
 }
 
-export function updateCategory(id, { name, description, icon }) {
-  const user = getCurrentUser();
-  if (!user || user.role !== 'pengelola') return null;
-  const idx = state.categories.findIndex((c) => Number(c.id) === Number(id));
-  if (idx === -1) return null;
-  state.categories[idx] = {
-    ...state.categories[idx],
-    name: String(name).trim(),
-    slug: slugify(name),
-    description: String(description).trim(),
-    icon: icon || state.categories[idx].icon,
+const METHOD_FROM_API = Object.fromEntries(PAYMENT_METHODS.map((m) => [m.apiValue, m.id]));
+const METHOD_TO_API = Object.fromEntries(PAYMENT_METHODS.map((m) => [m.id, m.apiValue]));
+
+// Kode referensi (dipakai UI sebagai id) -> id numerik di database
+const referenceToDbId = new Map();
+
+function buildHistory(d, methodId) {
+  const history = [
+    { status: 'pending', label: 'Transaksi dibuat, menunggu pembayaran donatur', time: d.created_at },
+  ];
+  if (d.status === 'success') {
+    history.push({
+      status: 'success',
+      label: `Pembayaran simulasi via ${methodId} berhasil diverifikasi`,
+      time: d.payment?.paid_at || d.updated_at,
+    });
+  } else if (d.status === 'failed') {
+    history.push({ status: 'failed', label: 'Transaksi dibatalkan atau gagal diproses', time: d.updated_at });
+  } else if (d.status === 'expired') {
+    history.push({ status: 'expired', label: 'Batas waktu pembayaran berakhir (Kedaluwarsa)', time: d.updated_at });
+  }
+  return history;
+}
+
+function mapDonation(d) {
+  const reference = d.payment?.reference_code || `DON-${d.id}`;
+  referenceToDbId.set(reference, d.id);
+
+  const methodId = METHOD_FROM_API[d.payment?.method] || d.payment?.method || 'QRIS';
+  const method = PAYMENT_METHODS.find((m) => m.id === methodId);
+
+  return {
+    id: reference,
+    db_id: d.id,
+    campaign_id: d.campaign?.id ?? null,
+    donor_name: d.donor?.name || 'Donatur',
+    amount: Number(d.amount) || 0,
+    is_anonymous: Boolean(d.is_anonymous),
+    message: d.message || '',
+    payment_method: methodId,
+    payment_account: method ? `${method.bankName} (${method.accountNumber})` : '',
+    status: d.status,
+    created_at: d.created_at,
+    paid_at: d.payment?.paid_at || null,
+    expires_at: d.expires_at || null,
+    history: buildHistory(d, methodId),
+    campaign: {
+      id: d.campaign?.id ?? null,
+      code: d.campaign?.id ? `CMP-${String(d.campaign.id).padStart(4, '0')}` : '',
+      title: d.campaign?.title || 'Kampanye BerbagiKita',
+      image_url: normalizeImageUrl(d.campaign?.image_url),
+      category: d.campaign?.category
+        ? { id: d.campaign.category.id, name: d.campaign.category.name }
+        : { name: 'Sosial' },
+    },
   };
-  logActivity('category_update', 'category', id);
-  saveState(state);
-  return state.categories[idx];
-}
-
-export function deleteCategory(id) {
-  const user = getCurrentUser();
-  if (!user || user.role !== 'pengelola') {
-    return { ok: false, message: 'Hanya Pengelola yang dapat menghapus kategori.' };
-  }
-  const used = state.campaigns.some((c) => Number(c.category_id) === Number(id));
-  if (used) {
-    return {
-      ok: false,
-      message: 'Kategori ini masih digunakan oleh kampanye aktif/terdaftar. Ubah kategori kampanye terlebih dahulu.',
-    };
-  }
-  state.categories = state.categories.filter((c) => Number(c.id) !== Number(id));
-  logActivity('category_delete', 'category', id);
-  saveState(state);
-  return { ok: true };
 }
 
 // ==========================================
-// CAMPAIGNS
+// KATEGORI
 // ==========================================
 
-function getCampaignManagerId(campaign) {
-  return Number(campaign?.manager?.user_id ?? campaign?.manager?.id ?? 0);
+export async function getCategories() {
+  const raw = await cached('categories', async () => (await apiFetch('/categories')).data || []);
+  return raw.map(mapCategory);
 }
+
+export async function getCategoryById(id) {
+  const list = await getCategories();
+  return list.find((c) => Number(c.id) === Number(id)) || null;
+}
+
+export async function createCategory({ name, description }) {
+  try {
+    const res = await apiFetch('/categories', {
+      method: 'POST',
+      json: { name: String(name).trim(), description: String(description || '').trim() },
+    });
+    invalidateCache();
+    return { ok: true, item: mapCategory(res.data) };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function updateCategory(id, { name, description }) {
+  try {
+    const res = await apiFetch(`/categories/${id}`, {
+      method: 'PUT',
+      json: { name: String(name).trim(), description: String(description || '').trim() },
+    });
+    invalidateCache();
+    return { ok: true, item: mapCategory(res.data) };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function deleteCategory(id) {
+  try {
+    await apiFetch(`/categories/${id}`, { method: 'DELETE' });
+    invalidateCache();
+    return { ok: true };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+// ==========================================
+// KAMPANYE
+// ==========================================
 
 export function isCampaignOwner(campaign, user = getCurrentUser()) {
   if (!campaign || !user || user.role !== 'pengelola') return false;
-  return getCampaignManagerId(campaign) === Number(user.id);
+  return Number(campaign.manager?.user_id ?? campaign.manager?.id ?? 0) === Number(user.id);
 }
 
-let isRefreshingStatuses = false;
-
-/** BR-10 & BR-14: kedaluwarsakan donasi pending dan selesaikan kampanye otomatis. */
-function refreshStatuses() {
-  if (isRefreshingStatuses) return;
-  isRefreshingStatuses = true;
-  let changed = false;
-  const now = Date.now();
-
-  state.transactions.forEach((trx) => {
-    if (trx.status !== 'pending' || !trx.created_at) return;
-    const created = new Date(trx.created_at).getTime();
-    if (!Number.isNaN(created) && now - created > PENDING_TTL_MS) {
-      trx.status = 'expired';
-      trx.paid_at = null;
-      if (!Array.isArray(trx.history)) trx.history = [];
-      trx.history.push({
-        status: 'expired',
-        label: 'Batas waktu pembayaran berakhir (Kedaluwarsa)',
-        time: new Date().toISOString(),
-      });
-      changed = true;
-    }
-  });
-
-  state.campaigns.forEach((campaign) => {
-    if (campaign.status !== 'active') return;
-    const successSum = state.transactions
-      .filter((t) => Number(t.campaign_id) === Number(campaign.id) && t.status === 'success')
-      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-    const total = Number(campaign.base_collected ?? campaign.total_collected ?? 0) + successSum;
-    const target = Number(campaign.target_amount) || 0;
-    const deadlinePassed = campaign.deadline ? getDaysRemaining(campaign.deadline) === 0 : false;
-    if ((target > 0 && total >= target) || deadlinePassed) {
-      campaign.status = 'closed';
-      changed = true;
-    }
-  });
-
-  if (changed) saveState(state);
-  isRefreshingStatuses = false;
-}
-
-function enrichCampaign(c) {
-  const category = getCategoryById(c.category_id);
-  const successTrxs = state.transactions.filter(
-    (t) => Number(t.campaign_id) === Number(c.id) && t.status === 'success'
+function canUseOwnList(managerId) {
+  const user = getCurrentUser();
+  return (
+    managerId !== null &&
+    managerId !== undefined &&
+    managerId !== '' &&
+    user?.role === 'pengelola' &&
+    Number(managerId) === Number(user.id)
   );
-  const trxsSum = successTrxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  const baseCollected = Number(c.base_collected ?? c.total_collected ?? 0);
-  const totalCollected = baseCollected + trxsSum;
-  const target = Number(c.target_amount) || 0;
-  const deadlinePassed = c.deadline ? getDaysRemaining(c.deadline) === 0 : false;
-  const effectiveStatus =
-    c.status === 'active' && ((target > 0 && totalCollected >= target) || deadlinePassed)
-      ? 'closed'
-      : c.status;
-
-  return {
-    ...c,
-    status: effectiveStatus,
-    total_collected: totalCollected,
-    donors_count: successTrxs.length,
-    category: category ? { id: category.id, name: category.name, icon: category.icon } : { id: 0, name: 'Umum', icon: 'heart' },
-  };
 }
 
-export function getCampaigns({ search = '', categoryId = '', status = '', sort = 'latest', managerId = null } = {}) {
-  refreshStatuses();
-  let list = state.campaigns.map(enrichCampaign);
+/**
+ * Daftar kampanye.
+ *  - tanpa managerId : kampanye publik (aktif + selesai)
+ *  - dengan managerId: seluruh kampanye milik Pengelola yang login (termasuk draf & ditutup)
+ * Penyaringan/pengurutan dilakukan di klien dari satu kali pengambilan data.
+ */
+export async function getCampaigns({ search = '', categoryId = '', status = '', sort = 'latest', managerId = null } = {}) {
+  const raw = canUseOwnList(managerId)
+    ? await cached('campaigns:mine', () => fetchAll('/my-campaigns'))
+    : await cached('campaigns:public', () => fetchAll('/campaigns'));
 
-  if (managerId !== null && managerId !== undefined && managerId !== '') {
-    const uid = Number(managerId);
-    list = list.filter((c) => getCampaignManagerId(c) === uid);
-  }
+  let list = raw.map(mapCampaign);
 
   if (search) {
     const q = search.trim().toLowerCase();
@@ -350,136 +413,148 @@ export function getCampaigns({ search = '', categoryId = '', status = '', sort =
   return list;
 }
 
-export function getCampaignById(id) {
-  refreshStatuses();
-  const found = state.campaigns.find((c) => Number(c.id) === Number(id));
-  return found ? enrichCampaign(found) : null;
-}
-
-export function createCampaign(payload) {
-  const user = getCurrentUser();
-  if (!user || user.role !== 'pengelola') return null;
-  if (!getCategoryById(payload.category_id)) return null;
-  const nextId = state.campaigns.reduce((max, c) => Math.max(max, c.id), 0) + 1;
-  const newCampaign = {
-    id: nextId,
-    code: `CMP-${String(100 + nextId).padStart(4, '0')}`,
-    title: String(payload.title).trim(),
-    slug: slugify(payload.title),
-    category_id: Number(payload.category_id),
-    short_description: String(payload.description).trim().slice(0, 140),
-    lead_quote: String(payload.description).trim().slice(0, 140),
-    story_sections: [],
-    gallery: [],
-    faqs: [],
-    description: String(payload.description).trim(),
-    image_url: payload.image_url || '/assets/images/campaign-sosial.jpg',
-    target_amount: Number(payload.target_amount),
-    base_collected: 0,
-    total_collected: 0,
-    donors_count: 0,
-    start_date: payload.start_date || new Date().toISOString().slice(0, 10),
-    deadline: payload.deadline,
-    status: payload.status || 'active',
-    manager: {
-      id: user.id,
-      user_id: user.id,
-      name: payload.manager_name || user.name || 'Tim BerbagiKita',
-      verified: true,
-      location: 'Indonesia',
-      description: 'Penggalangan dana resmi terverifikasi oleh BerbagiKita.',
-    },
-    updates: [],
-    created_at: new Date().toISOString(),
-  };
-  state.campaigns.unshift(newCampaign);
-  logActivity('campaign_create', 'campaign', newCampaign.id);
-  saveState(state);
-  return enrichCampaign(newCampaign);
-}
-
-export function updateCampaign(id, payload) {
-  const user = getCurrentUser();
-  if (!user || user.role !== 'pengelola') return null;
-  const idx = state.campaigns.findIndex((c) => Number(c.id) === Number(id));
-  if (idx === -1) return null;
-  const current = state.campaigns[idx];
-  if (!isCampaignOwner(current, user)) return null;
-  if (!getCategoryById(payload.category_id)) return null;
-  state.campaigns[idx] = {
-    ...current,
-    title: String(payload.title).trim(),
-    slug: slugify(payload.title),
-    category_id: Number(payload.category_id),
-    short_description: String(payload.description).trim().slice(0, 140),
-    description: String(payload.description).trim(),
-    image_url: payload.image_url || current.image_url,
-    target_amount: Number(payload.target_amount),
-    start_date: payload.start_date || current.start_date,
-    deadline: payload.deadline || current.deadline,
-    status: payload.status || current.status,
-  };
-  logActivity('campaign_update', 'campaign', id);
-  saveState(state);
-  return enrichCampaign(state.campaigns[idx]);
-}
-
-export function deleteCampaign(id) {
-  const user = getCurrentUser();
-  if (!user || user.role !== 'pengelola') {
-    return { ok: false, message: 'Hanya Pengelola yang dapat menghapus kampanye.' };
+export async function getCampaignById(id) {
+  try {
+    const res = await apiFetch(`/campaigns/${encodeURIComponent(id)}`);
+    return mapCampaign(res.data);
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) return null;
+    throw error;
   }
-  const idx = state.campaigns.findIndex((c) => Number(c.id) === Number(id));
-  if (idx === -1) return { ok: false, message: 'Kampanye tidak ditemukan.' };
-  const target = state.campaigns[idx];
-  if (!isCampaignOwner(target, user)) {
-    return { ok: false, message: 'Kampanye ini bukan milik Anda.' };
+}
+
+export async function getCampaignDonors(campaignId) {
+  try {
+    const res = await apiFetch(`/campaigns/${encodeURIComponent(campaignId)}/donors`);
+    return (res.data || []).map((d) => ({
+      id: d.id,
+      donor_name: d.display_name,
+      display_name: d.display_name,
+      amount: Number(d.amount) || 0,
+      message: d.message || '',
+      paid_at: d.paid_at,
+      created_at: d.created_at,
+    }));
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) return [];
+    throw error;
   }
-  const enriched = enrichCampaign(target);
-  if (Number(enriched.total_collected) > 0) {
-    return {
-      ok: false,
-      message: 'Kampanye yang sudah memiliki donasi berhasil hanya dapat ditutup, tidak dapat dihapus permanen.',
+}
+
+function campaignFormData(payload, { withImage }) {
+  const fd = new FormData();
+  fd.append('category_id', String(payload.category_id));
+  fd.append('title', String(payload.title).trim());
+  fd.append('description', String(payload.description).trim());
+  fd.append('target_amount', String(payload.target_amount));
+  fd.append('deadline', String(payload.deadline));
+  if (withImage && payload.imageFile) fd.append('image', payload.imageFile);
+  return fd;
+}
+
+async function applyStatusTransition(campaignId, currentApiStatus, desiredUiStatus) {
+  if (desiredUiStatus === 'active' && currentApiStatus === 'draft') {
+    return (await apiFetch(`/campaigns/${campaignId}/activate`, { method: 'POST' })).data;
+  }
+  if (desiredUiStatus === 'closed' && ['draft', 'aktif'].includes(currentApiStatus)) {
+    return (await apiFetch(`/campaigns/${campaignId}/close`, { method: 'POST' })).data;
+  }
+  return null;
+}
+
+/** payload: { title, category_id, description, target_amount, deadline, status, imageFile? } */
+export async function createCampaign(payload) {
+  try {
+    const res = await apiFetch('/campaigns', { method: 'POST', body: campaignFormData(payload, { withImage: true }) });
+    let campaign = res.data;
+    const transitioned = await applyStatusTransition(campaign.id, campaign.status, payload.status);
+    if (transitioned) campaign = transitioned;
+    invalidateCache();
+    return { ok: true, campaign: mapCampaign(campaign) };
+  } catch (error) {
+    invalidateCache();
+    return fail(error);
+  }
+}
+
+export async function updateCampaign(id, payload) {
+  try {
+    const body = {
+      category_id: Number(payload.category_id),
+      title: String(payload.title).trim(),
+      description: String(payload.description).trim(),
+      target_amount: Number(payload.target_amount),
+      deadline: String(payload.deadline),
     };
+    let campaign = (await apiFetch(`/campaigns/${id}`, { method: 'PUT', json: body })).data;
+
+    if (payload.imageFile) {
+      const fd = new FormData();
+      fd.append('image', payload.imageFile);
+      campaign = (await apiFetch(`/campaigns/${id}/image`, { method: 'POST', body: fd })).data;
+    }
+
+    const transitioned = await applyStatusTransition(id, campaign.status, payload.status);
+    if (transitioned) campaign = transitioned;
+
+    invalidateCache();
+    return { ok: true, campaign: mapCampaign(campaign) };
+  } catch (error) {
+    invalidateCache();
+    return fail(error);
   }
-  state.campaigns = state.campaigns.filter((c) => Number(c.id) !== Number(id));
-  logActivity('campaign_delete', 'campaign', id);
-  saveState(state);
-  return { ok: true };
+}
+
+export async function deleteCampaign(id) {
+  try {
+    await apiFetch(`/campaigns/${id}`, { method: 'DELETE' });
+    invalidateCache();
+    return { ok: true };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+// Kabar kampanye (FR-17)
+export async function createCampaignUpdate(campaignId, { title, content }) {
+  try {
+    await apiFetch(`/campaigns/${campaignId}/updates`, { method: 'POST', json: { title, content } });
+    invalidateCache();
+    return { ok: true };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function deleteCampaignUpdate(updateId) {
+  try {
+    await apiFetch(`/campaign-updates/${updateId}`, { method: 'DELETE' });
+    invalidateCache();
+    return { ok: true };
+  } catch (error) {
+    return fail(error);
+  }
 }
 
 // ==========================================
-// TRANSACTIONS & DONATIONS
+// DONASI / TRANSAKSI
 // ==========================================
 
-function enrichTransaction(trx) {
-  const campaign = getCampaignById(trx.campaign_id);
-  return {
-    ...trx,
-    campaign: campaign
-      ? { id: campaign.id, title: campaign.title, image_url: campaign.image_url, category: campaign.category }
-      : { id: trx.campaign_id, title: 'Kampanye BerbagiKita', image_url: '/assets/images/campaign-sosial.jpg', category: { name: 'Sosial' } },
-  };
+async function loadAllDonations() {
+  return cached('donations', async () => (await fetchAll('/donations')).map(mapDonation));
 }
 
-export function getTransactions({ search = '', status = 'all', method = 'all', campaignId = 'all', dateFrom = '', dateTo = '', onlyMine = false } = {}) {
-  refreshStatuses();
-  const user = getCurrentUser();
-  if (!user) return [];
-  let list = state.transactions.map(enrichTransaction);
-
-  if (user.role === 'donatur') {
-    // BR-11: Donatur hanya dapat melihat transaksi miliknya sendiri.
-    list = list.filter((t) => Number(t.user_id) === Number(user.id));
-  } else if (user.role === 'pengelola') {
-    // BR-11 / TC-03: Pengelola hanya melihat transaksi pada kampanye miliknya.
-    const ownedCampaignIds = new Set(
-      state.campaigns.filter((c) => isCampaignOwner(c, user)).map((c) => Number(c.id))
-    );
-    list = list.filter((t) => ownedCampaignIds.has(Number(t.campaign_id)));
-  } else if (onlyMine) {
-    return [];
-  }
+/** Daftar transaksi milik pengguna login (Donatur) atau pada kampanye milik Pengelola. */
+export async function getTransactions({
+  search = '',
+  status = 'all',
+  method = 'all',
+  campaignId = 'all',
+  dateFrom = '',
+  dateTo = '',
+} = {}) {
+  if (!getCurrentUser()) return [];
+  let list = [...(await loadAllDonations())];
 
   if (search) {
     const q = search.trim().toLowerCase();
@@ -490,268 +565,130 @@ export function getTransactions({ search = '', status = 'all', method = 'all', c
         t.campaign.title.toLowerCase().includes(q)
     );
   }
-
-  if (status && status !== 'all') {
-    list = list.filter((t) => t.status === status);
-  }
-
-  if (method && method !== 'all') {
-    list = list.filter((t) => t.payment_method === method);
-  }
-
-  if (campaignId && campaignId !== 'all') {
-    list = list.filter((t) => Number(t.campaign_id) === Number(campaignId));
-  }
-
-  if (dateFrom) {
-    list = list.filter((t) => t.created_at.slice(0, 10) >= dateFrom);
-  }
-
-  if (dateTo) {
-    list = list.filter((t) => t.created_at.slice(0, 10) <= dateTo);
-  }
+  if (status && status !== 'all') list = list.filter((t) => t.status === status);
+  if (method && method !== 'all') list = list.filter((t) => t.payment_method === method);
+  if (campaignId && campaignId !== 'all') list = list.filter((t) => Number(t.campaign_id) === Number(campaignId));
+  if (dateFrom) list = list.filter((t) => String(t.created_at).slice(0, 10) >= dateFrom);
+  if (dateTo) list = list.filter((t) => String(t.created_at).slice(0, 10) <= dateTo);
 
   list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   return list;
 }
 
-export function getCampaignDonors(campaignId) {
-  refreshStatuses();
-  return state.transactions
-    .filter((t) => Number(t.campaign_id) === Number(campaignId) && t.status === 'success')
-    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-    .map((t) => ({
-      ...t,
-      donor_name: t.is_anonymous ? 'Hamba Allah (Anonim)' : maskDonorName(t.donor_name),
-      donor_email: '',
-      donor_phone: '',
-      display_name: t.is_anonymous ? 'Hamba Allah (Anonim)' : maskDonorName(t.donor_name),
-    }));
+/** @param {string} reference kode referensi pembayaran (id yang dipakai UI) */
+export async function getTransactionById(reference) {
+  if (!getCurrentUser() || !reference) return null;
+  try {
+    const qs = new URLSearchParams({ reference: String(reference), per_page: '1' });
+    const res = await apiFetch(`/donations?${qs}`);
+    const found = res.data?.[0];
+    return found ? mapDonation(found) : null;
+  } catch (error) {
+    if (error instanceof ApiError && [403, 404].includes(error.status)) return null;
+    throw error;
+  }
 }
 
-export function getTransactionById(transactionId) {
-  refreshStatuses();
-  const found = state.transactions.find((t) => t.id === transactionId);
-  if (!found) return null;
-  const user = getCurrentUser();
-  if (!user) return null;
-  if (user.role === 'donatur' && Number(found.user_id) !== Number(user.id)) return null;
-  if (user.role === 'pengelola') {
-    const campaign = state.campaigns.find((c) => Number(c.id) === Number(found.campaign_id));
-    if (!isCampaignOwner(campaign, user)) return null;
-  }
-  return enrichTransaction(found);
+async function resolveDbId(reference) {
+  if (referenceToDbId.has(reference)) return referenceToDbId.get(reference);
+  const trx = await getTransactionById(reference);
+  return trx ? trx.db_id : null;
 }
 
-export function createDonationTransaction({
-  campaign_id,
-  donor_name,
-  donor_email,
-  donor_phone,
-  amount,
-  is_anonymous = false,
-  message = '',
-}) {
-  refreshStatuses();
+export async function createDonationTransaction({ campaign_id, amount, is_anonymous = false, message = '', method = 'QRIS' }) {
   const user = getCurrentUser();
-  if (!user) {
-    return { ok: false, message: 'Anda harus masuk sebagai Donatur untuk berdonasi.' };
-  }
+  if (!user) return { ok: false, message: 'Anda harus masuk sebagai Donatur untuk berdonasi.' };
   if (user.role !== 'donatur') {
     return { ok: false, message: 'Akun Pengelola tidak dapat berdonasi. Hanya akun Donatur yang dapat mengisi formulir donasi.' };
   }
-  const campaign = state.campaigns.find((c) => Number(c.id) === Number(campaign_id));
-  if (!campaign) {
-    return { ok: false, message: 'Kampanye tujuan donasi tidak ditemukan.' };
-  }
-  if (enrichCampaign(campaign).status !== 'active') {
-    return { ok: false, message: 'Donasi hanya dapat dibuat pada kampanye yang sedang aktif.' };
-  }
-  const numericAmount = Number(amount);
-  if (!Number.isFinite(numericAmount) || numericAmount < MIN_DONATION) {
-    return { ok: false, message: 'Nominal minimal donasi adalah Rp10.000.' };
-  }
-  if (numericAmount > MAX_DONATION) {
-    return { ok: false, message: 'Nominal maksimal donasi adalah Rp1.000.000.000.' };
-  }
-
-  const now = new Date();
-  const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
-  let id = '';
-  do {
-    const seq = String(state.transactions.length + 1).padStart(3, '0');
-    const randomSuffix = String(Math.floor(10 + Math.random() * 89));
-    id = `TRX-${datePart}-${seq}${randomSuffix}`;
-  } while (state.transactions.some((t) => t.id === id));
-
-  const defaultMethod = PAYMENT_METHODS[0];
-  const trx = {
-    id,
-    campaign_id: Number(campaign_id),
-    user_id: user.id,
-    donor_name: String(donor_name).trim(),
-    donor_email: String(donor_email).trim(),
-    donor_phone: String(donor_phone).trim(),
-    amount: numericAmount,
-    is_anonymous: Boolean(is_anonymous),
-    message: String(message || '').trim(),
-    payment_method: defaultMethod.id,
-    payment_account: `${defaultMethod.bankName} (${defaultMethod.accountNumber})`,
-    status: 'pending',
-    created_at: now.toISOString(),
-    paid_at: null,
-    history: [
-      {
-        status: 'pending',
-        label: 'Transaksi dibuat, menunggu pembayaran donatur',
-        time: now.toISOString(),
+  try {
+    const res = await apiFetch('/donations', {
+      method: 'POST',
+      json: {
+        campaign_id: Number(campaign_id),
+        amount: Number(amount),
+        is_anonymous: Boolean(is_anonymous),
+        message: String(message || '').trim() || null,
+        method: METHOD_TO_API[method] || 'qris',
       },
-    ],
-  };
-  state.transactions.unshift(trx);
-  logActivity('donation_create', 'donation', id);
-  saveState(state);
-  return { ok: true, transaction: enrichTransaction(trx) };
+    });
+    invalidateCache();
+    return { ok: true, transaction: mapDonation(res.data) };
+  } catch (error) {
+    return fail(error);
+  }
 }
 
-export function updateTransactionMethod(transactionId, methodId) {
-  refreshStatuses();
-  const user = getCurrentUser();
-  const idx = state.transactions.findIndex((t) => t.id === transactionId);
-  if (idx === -1) return null;
-  if (!user || user.role !== 'donatur') return null;
-  const trx = state.transactions[idx];
-  if (Number(trx.user_id) !== Number(user.id) || trx.status !== 'pending') return null;
-  const methodObj = PAYMENT_METHODS.find((m) => m.id === methodId) || PAYMENT_METHODS[0];
-  state.transactions[idx].payment_method = methodObj.id;
-  state.transactions[idx].payment_account = `${methodObj.bankName} (${methodObj.accountNumber})`;
-  saveState(state);
-  return enrichTransaction(state.transactions[idx]);
-}
+/**
+ * Selesaikan pembayaran simulasi.
+ * outcome: 'success' | 'failed'. 'expired' tidak dikirim ke server (kedaluwarsa
+ * ditentukan server, 24 jam — BR-10); fungsi ini hanya memuat ulang status terkini.
+ */
+export async function completeTransactionPayment(reference, outcome = 'success', methodId = null) {
+  try {
+    const dbId = await resolveDbId(reference);
+    if (!dbId) return { ok: false, message: 'Transaksi tidak ditemukan.' };
 
-export function completeTransactionPayment(transactionId, outcome = 'success', methodId = null) {
-  refreshStatuses();
-  const user = getCurrentUser();
-  if (!user) {
-    return { ok: false, message: 'Anda harus masuk sebagai Donatur untuk melakukan pembayaran simulasi.' };
-  }
-  if (user.role !== 'donatur') {
-    return { ok: false, message: 'Hanya Donatur yang dapat melakukan pembayaran simulasi atau membatalkan donasi.' };
-  }
-  const idx = state.transactions.findIndex((t) => t.id === transactionId);
-  if (idx === -1) return { ok: false, message: 'Transaksi tidak ditemukan.' };
-  const trx = state.transactions[idx];
-  if (Number(trx.user_id) !== Number(user.id)) {
-    return { ok: false, message: 'Transaksi ini bukan milik akun Anda.' };
-  }
-  if (trx.status !== 'pending') {
-    return {
-      ok: false,
-      message:
-        trx.status === 'success'
-          ? 'Donasi yang sudah berhasil tidak dapat diubah atau dihapus.'
-          : 'Transaksi ini sudah tidak berstatus pending.',
-    };
-  }
-  if (!['success', 'failed', 'expired'].includes(outcome)) {
-    return { ok: false, message: 'Status pembayaran tidak valid.' };
-  }
+    if (outcome === 'expired') {
+      const trx = await getTransactionById(reference);
+      invalidateCache();
+      return { ok: true, transaction: trx };
+    }
 
-  if (methodId) {
-    const methodObj = PAYMENT_METHODS.find((m) => m.id === methodId) || PAYMENT_METHODS[0];
-    trx.payment_method = methodObj.id;
-    trx.payment_account = `${methodObj.bankName} (${methodObj.accountNumber})`;
+    const json = { result: outcome };
+    if (methodId && METHOD_TO_API[methodId]) json.method = METHOD_TO_API[methodId];
+
+    const res = await apiFetch(`/donations/${dbId}/pay`, { method: 'POST', json });
+    invalidateCache();
+    return { ok: true, transaction: mapDonation(res.data) };
+  } catch (error) {
+    invalidateCache();
+    return fail(error);
   }
-
-  const nowIso = new Date().toISOString();
-  trx.status = outcome;
-
-  if (outcome === 'success') {
-    trx.paid_at = nowIso;
-    trx.history.push({
-      status: 'success',
-      label: `Pembayaran simulasi via ${trx.payment_method} berhasil diverifikasi`,
-      time: nowIso,
-    });
-  } else if (outcome === 'failed') {
-    trx.paid_at = null;
-    trx.history.push({
-      status: 'failed',
-      label: 'Transaksi dibatalkan atau gagal diproses',
-      time: nowIso,
-    });
-  } else if (outcome === 'expired') {
-    trx.paid_at = null;
-    trx.history.push({
-      status: 'expired',
-      label: 'Batas waktu pembayaran berakhir (Kedaluwarsa)',
-      time: nowIso,
-    });
-  }
-
-  logActivity(`donation_payment_${outcome}`, 'donation', transactionId);
-  saveState(state);
-  refreshStatuses();
-  return { ok: true, transaction: enrichTransaction(trx) };
 }
 
 // ==========================================
-// AGGREGATE METRICS & ANALYTICS
+// AGREGAT UNTUK DASHBOARD PENGELOLA
 // ==========================================
 
-function getScopedRawData(managerId = null) {
-  refreshStatuses();
-  const campaigns =
-    managerId === null || managerId === undefined || managerId === ''
-      ? state.campaigns
-      : state.campaigns.filter((c) => getCampaignManagerId(c) === Number(managerId));
-  const ids = new Set(campaigns.map((c) => Number(c.id)));
-  const transactions =
-    managerId === null || managerId === undefined || managerId === ''
-      ? state.transactions
-      : state.transactions.filter((t) => ids.has(Number(t.campaign_id)));
-  return { campaigns, transactions };
-}
-
-export function getPlatformStats(managerId = null) {
-  const { campaigns, transactions } = getScopedRawData(managerId);
-  const enrichedCampaigns = campaigns.map(enrichCampaign);
-  const totalCollected = enrichedCampaigns.reduce((sum, c) => sum + Number(c.total_collected || 0), 0);
-  const totalDonors = enrichedCampaigns.reduce((sum, c) => sum + Number(c.donors_count || 0), 0);
-  const activeCampaigns = enrichedCampaigns.filter((c) => c.status === 'active').length;
-  const totalCampaigns = enrichedCampaigns.length;
-  const totalTransactions = transactions.length;
-  const successTransactions = transactions.filter((t) => t.status === 'success').length;
-  const pendingTransactions = transactions.filter((t) => t.status === 'pending').length;
-  const failedTransactions = transactions.filter((t) => t.status === 'failed').length;
-  const expiredTransactions = transactions.filter((t) => t.status === 'expired').length;
-  const beneficiaries = totalCampaigns * 420 + Math.floor(totalDonors * 18);
+export async function getPlatformStats(managerId = null) {
+  const [campaigns, transactions] = await Promise.all([getCampaigns({ managerId }), getTransactions()]);
+  const count = (status) => transactions.filter((t) => t.status === status).length;
 
   return {
-    totalCollected,
-    totalDonors,
-    activeCampaigns,
-    totalCampaigns,
-    totalTransactions,
-    successTransactions,
-    pendingTransactions,
-    failedTransactions,
-    expiredTransactions,
-    beneficiaries,
+    totalCollected: campaigns.reduce((sum, c) => sum + Number(c.total_collected || 0), 0),
+    totalDonors: campaigns.reduce((sum, c) => sum + Number(c.donors_count || 0), 0),
+    activeCampaigns: campaigns.filter((c) => c.status === 'active').length,
+    totalCampaigns: campaigns.length,
+    totalTransactions: transactions.length,
+    successTransactions: count('success'),
+    pendingTransactions: count('pending'),
+    failedTransactions: count('failed'),
+    expiredTransactions: count('expired'),
   };
 }
 
-export function getMonthlyChartSeries(managerId = null) {
-  const { transactions } = getScopedRawData(managerId);
-  const successTransactions = transactions.filter((t) => t.status === 'success');
-  const currentMonthSuccess = successTransactions.reduce((sum, t) => sum + Number(t.amount), 0);
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
-  return [
-    { label: 'Jul', amount: 42500000, count: 168 },
-    { label: 'Agu', amount: 61800000, count: 245 },
-    { label: 'Sep', amount: 74200000, count: 298 },
-    { label: 'Okt', amount: 88900000, count: 356 },
-    { label: 'Nov', amount: 115400000, count: 440 },
-    { label: 'Des', amount: 94000000 + currentMonthSuccess, count: 380 + successTransactions.length },
-  ];
+/** Total donasi berhasil per bulan untuk 6 bulan terakhir (dihitung dari data transaksi nyata). */
+export async function getMonthlyChartSeries() {
+  const transactions = (await getTransactions()).filter((t) => t.status === 'success');
+  const now = new Date();
+  const buckets = [];
+
+  for (let i = 5; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    buckets.push({ key: `${d.getFullYear()}-${d.getMonth()}`, label: MONTH_LABELS[d.getMonth()], amount: 0, count: 0 });
+  }
+
+  transactions.forEach((t) => {
+    const d = new Date(t.paid_at || t.created_at);
+    const bucket = buckets.find((b) => b.key === `${d.getFullYear()}-${d.getMonth()}`);
+    if (bucket) {
+      bucket.amount += Number(t.amount) || 0;
+      bucket.count += 1;
+    }
+  });
+
+  return buckets.map(({ label, amount, count }) => ({ label, amount, count }));
 }

@@ -15,3 +15,4 @@ src/backend/storage/framework/sessions/*
 src/backend/storage/framework/views/*
 src/frontend/node_modules
 src/frontend/assets/css/output.css
+src/backend/public/storage

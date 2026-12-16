@@ -1,4 +1,4 @@
-import { isValidEmail, isValidPhone } from '../assets/js/utils.js';
+import { isValidEmail } from '../assets/js/utils.js';
 import { Icons } from '../components/Icons.js';
 import { showToast } from '../components/Modal.js';
 import {
@@ -60,21 +60,11 @@ export function renderRegisterPage({ root }) {
       })}
 
       ${renderInputField({
-        id: 'reg-phone',
-        name: 'phone',
-        type: 'tel',
-        label: 'Nomor Telepon',
-        placeholder: '0812xxxxxxxx',
-        icon: Icons.smartphone('w-4 h-4'),
-        required: true,
-      })}
-
-      ${renderInputField({
         id: 'reg-password',
         name: 'password',
         type: 'password',
         label: 'Kata Sandi',
-        placeholder: 'Minimal 6 karakter',
+        placeholder: 'Minimal 8 karakter',
         icon: Icons.lock('w-4 h-4'),
         togglePassword: true,
         required: true,
@@ -137,13 +127,12 @@ export function renderRegisterPage({ root }) {
   bindPasswordToggles(root);
 
   const form = root.querySelector('#register-form');
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearFormErrors(form);
 
     const name = form.querySelector('#reg-name').value.trim();
     const email = form.querySelector('#reg-email').value.trim();
-    const phone = form.querySelector('#reg-phone').value.trim();
     const password = form.querySelector('#reg-password').value;
     const confirm = form.querySelector('#reg-password-confirm').value;
     const agreed = form.querySelector('#reg-terms').checked;
@@ -161,15 +150,8 @@ export function renderRegisterPage({ root }) {
       setFieldError(form, 'reg-email', 'Format email tidak valid.');
       valid = false;
     }
-    if (!phone) {
-      setFieldError(form, 'reg-phone', 'Nomor telepon wajib diisi.');
-      valid = false;
-    } else if (!isValidPhone(phone)) {
-      setFieldError(form, 'reg-phone', 'Masukkan nomor telepon Indonesia yang valid (contoh: 081234567890).');
-      valid = false;
-    }
-    if (!password || password.length < 6) {
-      setFieldError(form, 'reg-password', 'Kata sandi minimal 6 karakter.');
+    if (!password || password.length < 8) {
+      setFieldError(form, 'reg-password', 'Kata sandi minimal 8 karakter.');
       valid = false;
     }
     if (!confirm) {
@@ -189,9 +171,15 @@ export function renderRegisterPage({ root }) {
       return;
     }
 
-    const result = registerUser({ name, email, phone, password });
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    const result = await registerUser({ name, email, password });
+    if (submitBtn) submitBtn.disabled = false;
     if (!result.ok) {
-      setFieldError(form, 'reg-email', result.message);
+      const fe = result.fieldErrors || {};
+      if (fe.name) setFieldError(form, 'reg-name', fe.name);
+      if (fe.password) setFieldError(form, 'reg-password', fe.password);
+      if (fe.email || !Object.keys(fe).length) setFieldError(form, 'reg-email', fe.email || result.message);
       showToast({ title: 'Pendaftaran Gagal', message: result.message, type: 'error' });
       return;
     }

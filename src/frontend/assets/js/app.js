@@ -1,6 +1,6 @@
 import { initRouter, navigate, registerRoute } from '../../routes/router.js';
 import { showToast } from '../../components/Modal.js';
-import { getCurrentUser } from '../../data/store.js';
+import { clearSession, getCurrentUser, initAuth } from '../../data/store.js';
 import { renderHomePage } from '../../pages/HomePage.js';
 import { renderRegisterPage } from '../../pages/RegisterPage.js';
 import { renderLoginPage } from '../../pages/LoginPage.js';
@@ -49,7 +49,7 @@ function requirePengelola(handler) {
       navigate('/donation-history');
       return;
     }
-    handler(ctx);
+    return handler(ctx);
   };
 }
 
@@ -62,7 +62,26 @@ registerRoute('/admin/transactions', requirePengelola(renderAdminTransactionsPag
 registerRoute('/admin/transactions/:id', requirePengelola(renderAdminTransactionDetailPage));
 registerRoute('/admin/reports', requirePengelola(renderAdminReportsPage));
 
-// Jalankan Router SPA
-document.addEventListener('DOMContentLoaded', () => {
+// Token ditolak server (kedaluwarsa/dicabut) -> bersihkan sesi dan arahkan ke login
+window.addEventListener('auth:expired', () => {
+  if (!getCurrentUser()) return;
+  clearSession();
+  showToast({ title: 'Sesi Berakhir', message: 'Silakan masuk kembali untuk melanjutkan.', type: 'info' });
+  navigate('/login');
+});
+
+// Error dari aksi (klik tombol dsb.) yang tidak tertangani: beri tahu pengguna
+window.addEventListener('unhandledrejection', (event) => {
+  console.error(event.reason);
+  showToast({
+    title: 'Terjadi Kesalahan',
+    message: event.reason?.message || 'Permintaan gagal diproses. Silakan coba lagi.',
+    type: 'error',
+  });
+});
+
+// Jalankan Router SPA setelah status login divalidasi ke server
+document.addEventListener('DOMContentLoaded', async () => {
+  await initAuth();
   initRouter();
 });

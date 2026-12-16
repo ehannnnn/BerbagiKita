@@ -5,7 +5,7 @@ import { renderEmptyState, renderStatusBadge } from '../components/UI.js';
 import { getCurrentUser, getTransactionById } from '../data/store.js';
 import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js';
 
-export function renderDonationDetailPage({ root, params }) {
+export async function renderDonationDetailPage({ root, params }) {
   const user = getCurrentUser();
 
   // BR-02 & BR-11: detail transaksi hanya untuk Donatur pemilik transaksi.
@@ -45,7 +45,7 @@ export function renderDonationDetailPage({ root, params }) {
     return;
   }
 
-  const trx = getTransactionById(params.id);
+  const trx = await getTransactionById(params.id);
 
   if (!trx) {
     root.innerHTML = renderPublicLayout({

@@ -23,6 +23,13 @@ class DonationController extends Controller
 {
     private const METHODS = ['transfer_bank', 'ewallet', 'qris'];
 
+    private const RELATIONS = [
+        'campaign:id,title,slug,image_path,category_id',
+        'campaign.category:id,name',
+        'payment',
+        'donor:id,name',
+    ];
+
     private const STATUSES = [
         Donation::STATUS_PENDING,
         Donation::STATUS_SUCCESS,
@@ -37,6 +44,7 @@ class DonationController extends Controller
         $request->validate([
             'status' => ['nullable', Rule::in(self::STATUSES)],
             'campaign_id' => ['nullable', 'integer'],
+            'reference' => ['nullable', 'string', 'max:50'],
             'from' => ['nullable', 'date'],
             'to' => ['nullable', 'date', 'after_or_equal:from'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
@@ -44,7 +52,7 @@ class DonationController extends Controller
 
         $user = $request->user();
 
-        $query = Donation::query()->with(['campaign:id,title,slug', 'payment', 'donor:id,name']);
+        $query = Donation::query()->with(self::RELATIONS);
 
         if ($user->isPengelola()) {
             $query->whereHas('campaign', fn ($q) => $q->where('manager_id', $user->id));
@@ -55,6 +63,10 @@ class DonationController extends Controller
         $query
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')))
             ->when($request->filled('campaign_id'), fn ($q) => $q->where('campaign_id', $request->query('campaign_id')))
+            ->when($request->filled('reference'), fn ($q) => $q->whereHas(
+                'payment',
+                fn ($p) => $p->where('reference_code', $request->query('reference'))
+            ))
             ->when($request->filled('from'), fn ($q) => $q->whereDate('created_at', '>=', $request->query('from')))
             ->when($request->filled('to'), fn ($q) => $q->whereDate('created_at', '<=', $request->query('to')))
             ->latest();
@@ -69,7 +81,7 @@ class DonationController extends Controller
         StatusRefresher::run();
         Gate::authorize('view', $donation);
 
-        return new DonationResource($donation->fresh()->load(['campaign:id,title,slug', 'payment', 'donor:id,name']));
+        return new DonationResource($donation->fresh()->load(self::RELATIONS));
     }
 
     public function store(Request $request): JsonResponse
@@ -112,7 +124,7 @@ class DonationController extends Controller
 
         return response()->json([
             'message' => 'Donasi dibuat dan menunggu pembayaran.',
-            'data' => new DonationResource($donation->load(['campaign:id,title,slug', 'payment', 'donor:id,name'])),
+            'data' => new DonationResource($donation->load(self::RELATIONS)),
         ], 201);
     }
 
@@ -123,6 +135,7 @@ class DonationController extends Controller
 
         $request->validate([
             'result' => ['required', Rule::in([Donation::STATUS_SUCCESS, Donation::STATUS_FAILED])],
+            'method' => ['nullable', Rule::in(self::METHODS)],
         ]);
 
         $outcome = DB::transaction(function () use ($donation, $request) {
@@ -143,6 +156,11 @@ class DonationController extends Controller
 
             if ($campaign->status !== Campaign::STATUS_AKTIF) {
                 return ['error' => 'Kampanye sudah tidak menerima donasi.'];
+            }
+
+            // Donatur boleh mengganti metode sebelum membayar (masih pending).
+            if ($request->filled('method')) {
+                $locked->payment()->update(['method' => $request->input('method')]);
             }
 
             $locked->status = $request->input('result');
@@ -176,7 +194,7 @@ class DonationController extends Controller
 
         return response()->json([
             'message' => $message,
-            'data' => new DonationResource($outcome['donation']->fresh()->load(['campaign:id,title,slug', 'payment', 'donor:id,name'])),
+            'data' => new DonationResource($outcome['donation']->fresh()->load(self::RELATIONS)),
         ]);
     }
 

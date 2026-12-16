@@ -7,7 +7,7 @@ import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js
 
 const PER_PAGE = 6;
 
-export function renderCampaignsPage({ root, query }) {
+export async function renderCampaignsPage({ root, query }) {
   const state = {
     search: query.get('q') || '',
     categoryId: query.get('category') || 'all',
@@ -15,9 +15,9 @@ export function renderCampaignsPage({ root, query }) {
     page: Math.max(1, Number(query.get('page')) || 1),
   };
 
-  function draw() {
-    const categories = getCategories();
-    const filtered = getCampaigns({
+  async function draw() {
+    const categories = await getCategories();
+    const filtered = await getCampaigns({
       search: state.search,
       categoryId: state.categoryId,
       sort: state.sort,
@@ -170,5 +170,5 @@ export function renderCampaignsPage({ root, query }) {
     root.querySelector('#empty-reset-btn')?.addEventListener('click', resetAll);
   }
 
-  draw();
+  await draw();
 }

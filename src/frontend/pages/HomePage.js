@@ -7,7 +7,7 @@ import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js
 
 const PER_PAGE = 6;
 
-export function renderHomePage({ root, query }) {
+export async function renderHomePage({ root, query }) {
   const state = {
     search: query.get('q') || '',
     categoryId: query.get('category') || 'all',
@@ -15,9 +15,9 @@ export function renderHomePage({ root, query }) {
     page: Math.max(1, Number(query.get('page')) || 1),
   };
 
-  function draw() {
-    const categories = getCategories();
-    const allMatching = getCampaigns({
+  async function draw() {
+    const categories = await getCategories();
+    const allMatching = await getCampaigns({
       search: state.search,
       categoryId: state.categoryId,
       status: state.status,
@@ -268,7 +268,7 @@ export function renderHomePage({ root, query }) {
     root.querySelector('#home-empty-reset')?.addEventListener('click', resetHome);
   }
 
-  draw();
+  await draw();
 
   if (query.get('section') === 'tentang-kami') {
     setTimeout(() => {

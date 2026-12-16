@@ -12,7 +12,7 @@ function toLocalDateStr(d) {
   return `${y}-${m}-${day}`;
 }
 
-export function renderAdminReportsPage({ root }) {
+export async function renderAdminReportsPage({ root }) {
   const state = {
     period: 'all', // 'all' | '30d' | '7d' | 'custom'
     campaignId: 'all',
@@ -21,9 +21,9 @@ export function renderAdminReportsPage({ root }) {
     dateTo: '',
   };
 
-  function getFilteredData() {
+  async function getFilteredData() {
     const managerId = getCurrentUser()?.id ?? null;
-    const allCampaigns = getCampaigns({ managerId });
+    const allCampaigns = await getCampaigns({ managerId });
     const scopedCampaigns =
       state.campaignId === 'all'
         ? allCampaigns
@@ -44,7 +44,7 @@ export function renderAdminReportsPage({ root }) {
       effectiveTo = toLocalDateStr(now);
     }
 
-    const filteredTrx = getTransactions({
+    const filteredTrx = await getTransactions({
       campaignId: state.campaignId,
       status: state.status,
       dateFrom: effectiveFrom,
@@ -52,7 +52,7 @@ export function renderAdminReportsPage({ root }) {
     });
 
     // Untuk ringkasan status tetap hitung seluruh status di dalam rentang tanggal & kampanye terpilih
-    const periodTrxAllStatus = getTransactions({
+    const periodTrxAllStatus = await getTransactions({
       campaignId: state.campaignId,
       status: 'all',
       dateFrom: effectiveFrom,
@@ -110,7 +110,7 @@ export function renderAdminReportsPage({ root }) {
     return Array.from(map.values());
   }
 
-  function draw() {
+  async function draw() {
     const {
       allCampaigns,
       scopedCampaigns,
@@ -118,7 +118,7 @@ export function renderAdminReportsPage({ root }) {
       periodTrxAllStatus,
       effectiveFrom,
       effectiveTo,
-    } = getFilteredData();
+    } = await getFilteredData();
 
     const successTrx = filteredTrx.filter((t) => t.status === 'success');
     const pendingTrx = periodTrxAllStatus.filter((t) => t.status === 'pending');
@@ -521,5 +521,5 @@ export function renderAdminReportsPage({ root }) {
     });
   }
 
-  draw();
+  await draw();
 }

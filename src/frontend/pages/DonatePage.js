@@ -1,4 +1,4 @@
-import { escapeHtml, formatRupiah, getDaysRemaining, isValidEmail, isValidPhone } from '../assets/js/utils.js';
+import { escapeHtml, formatRupiah, getDaysRemaining } from '../assets/js/utils.js';
 import { Icons } from '../components/Icons.js';
 import { showToast } from '../components/Modal.js';
 import {
@@ -21,8 +21,8 @@ const PRESET_CARDS = [
   { amount: 250000, label: 'Rp250.000', sub: 'Gotong Royong Utama' },
 ];
 
-export function renderDonatePage({ root, params }) {
-  const campaign = getCampaignById(params.campaignId);
+export async function renderDonatePage({ root, params }) {
+  const campaign = await getCampaignById(params.campaignId);
   const user = getCurrentUser();
 
   if (!campaign) {
@@ -212,34 +212,14 @@ export function renderDonatePage({ root, params }) {
                 <h2 class="text-base font-bold text-[#131B2E]">Informasi Donatur &amp; Doa</h2>
               </div>
 
-              ${renderInputField({
-                id: 'donor-name',
-                label: 'Nama Lengkap',
-                value: user?.name || '',
-                placeholder: 'Masukkan nama Anda',
-                required: true,
-              })}
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                ${renderInputField({
-                  id: 'donor-email',
-                  type: 'email',
-                  label: 'Email',
-                  value: user?.email || '',
-                  placeholder: 'nama@email.com',
-                  required: true,
-                })}
-
-                ${renderInputField({
-                  id: 'donor-phone',
-                  type: 'tel',
-                  label: 'Nomor Telepon / WhatsApp',
-                  value: user?.phone || '',
-                  placeholder: '0812xxxxxxxx',
-                  required: true,
-                })}
+              <div class="p-4 rounded-xl bg-[#F2F3FF] flex items-start gap-3">
+                <span class="w-9 h-9 rounded-full bg-[#00685B] text-white font-bold text-xs flex items-center justify-center shrink-0">${escapeHtml((user?.name || 'D').trim().slice(0, 1).toUpperCase())}</span>
+                <div class="min-w-0">
+                  <p class="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Donasi atas nama akun</p>
+                  <p class="text-sm font-bold text-[#131B2E] truncate">${escapeHtml(user?.name || '')}</p>
+                  <p class="text-xs text-[#3D4946] truncate">${escapeHtml(user?.email || '')}</p>
+                </div>
               </div>
-
               ${renderTextarea({
                 id: 'donor-message',
                 label: 'Pesan Dukungan & Doa (Opsional)',
@@ -392,14 +372,11 @@ export function renderDonatePage({ root, params }) {
     updateAmountUI(customInput.value);
   });
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearFormErrors(form);
 
     const amount = Number(customInput.value);
-    const name = form.querySelector('#donor-name').value.trim();
-    const email = form.querySelector('#donor-email').value.trim();
-    const phone = form.querySelector('#donor-phone').value.trim();
     const isAnonymous = form.querySelector('#donor-anonymous').checked;
     const message = form.querySelector('#donor-message').value.trim();
 
@@ -411,35 +388,22 @@ export function renderDonatePage({ root, params }) {
       setFieldError(form, 'custom-amount', 'Nominal maksimal donasi adalah Rp1.000.000.000.');
       valid = false;
     }
-    if (!name || name.length < 2) {
-      setFieldError(form, 'donor-name', 'Nama donatur wajib diisi.');
-      valid = false;
-    }
-    if (!email || !isValidEmail(email)) {
-      setFieldError(form, 'donor-email', 'Masukkan format email yang valid.');
-      valid = false;
-    }
-    if (!phone || !isValidPhone(phone)) {
-      setFieldError(form, 'donor-phone', 'Masukkan nomor telepon Indonesia yang valid.');
-      valid = false;
-    }
-
     if (!valid) {
       showToast({ title: 'Formulir Belum Lengkap', message: 'Periksa kembali nominal dan data diri Anda.', type: 'error' });
       return;
     }
 
-    const result = createDonationTransaction({
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    const result = await createDonationTransaction({
       campaign_id: campaign.id,
-      donor_name: name,
-      donor_email: email,
-      donor_phone: phone,
       amount,
       is_anonymous: isAnonymous,
       message,
     });
-
+    if (submitBtn) submitBtn.disabled = false;
     if (!result.ok) {
+      if (result.fieldErrors?.amount) setFieldError(form, 'custom-amount', result.fieldErrors.amount);
       showToast({ title: 'Donasi Gagal Dibuat', message: result.message, type: 'error' });
       return;
     }

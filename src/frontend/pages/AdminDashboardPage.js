@@ -11,13 +11,15 @@ import {
 } from '../data/store.js';
 import { bindAdminLayout, renderAdminLayout } from '../layouts/AdminLayout.js';
 
-export function renderAdminDashboardPage({ root }) {
+export async function renderAdminDashboardPage({ root }) {
   const managerId = getCurrentUser()?.id ?? null;
-  const stats = getPlatformStats(managerId);
-  const series = getMonthlyChartSeries(managerId);
-  const campaigns = getCampaigns({ sort: 'most_funded', managerId });
-  const recentTransactions = getTransactions().slice(0, 5);
-  const allTransactions = getTransactions();
+  const [stats, series, campaigns, allTransactions] = await Promise.all([
+    getPlatformStats(managerId),
+    getMonthlyChartSeries(managerId),
+    getCampaigns({ sort: 'most_funded', managerId }),
+    getTransactions(),
+  ]);
+  const recentTransactions = allTransactions.slice(0, 5);
 
   const pendingAmount = allTransactions
     .filter((t) => t.status === 'pending')

@@ -1,9 +1,18 @@
 import { copyText, escapeHtml, formatDate, formatRupiah, getDaysRemaining, getInitials } from '../assets/js/utils.js';
 import { renderCampaignCard } from '../components/CampaignCard.js';
 import { Icons } from '../components/Icons.js';
-import { showToast } from '../components/Modal.js';
-import { renderEmptyState, renderStatusBadge } from '../components/UI.js';
+import { openConfirmDialog, openModal, showToast } from '../components/Modal.js';
 import {
+  clearFormErrors,
+  renderEmptyState,
+  renderInputField,
+  renderStatusBadge,
+  renderTextarea,
+  setFieldError,
+} from '../components/UI.js';
+import {
+  createCampaignUpdate,
+  deleteCampaignUpdate,
   getCampaignById,
   getCampaignDonors,
   getCampaigns,
@@ -12,9 +21,9 @@ import {
 } from '../data/store.js';
 import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js';
 
-export function renderCampaignDetailPage({ root, params }) {
+export async function renderCampaignDetailPage({ root, params }) {
   const user = getCurrentUser();
-  const campaign = getCampaignById(params.id);
+  const campaign = await getCampaignById(params.id);
 
   if (!campaign || (campaign.status === 'draft' && !isCampaignOwner(campaign, user))) {
     root.innerHTML = renderPublicLayout({
@@ -44,10 +53,14 @@ export function renderCampaignDetailPage({ root, params }) {
   const isDraft = campaign.status === 'draft';
 
   // Daftar donatur aktual tersinkronisasi persis dengan jumlah orang yang berdonasi
-  const donors = getCampaignDonors(campaign.id);
-  const donorCount = donors.length;
+  const [donors, relatedAll] = await Promise.all([
+    getCampaignDonors(campaign.id),
+    getCampaigns({ status: 'active' }),
+  ]);
+  const donorCount = Math.max(donors.length, Number(campaign.donors_count) || 0);
+  const isOwner = isCampaignOwner(campaign, user);
 
-  const related = getCampaigns({ status: 'active' })
+  const related = relatedAll
     .filter((c) => Number(c.id) !== Number(campaign.id))
     .slice(0, 3);
 
@@ -78,11 +91,6 @@ export function renderCampaignDetailPage({ root, params }) {
 
   const updates = campaign.updates || [];
 
-  const allocationRows = [
-    { item: 'Pengadaan & Operasional Lapangan', spec: 'Kebutuhan utama penerima manfaat', cost: Math.round(target * 0.5) },
-    { item: 'Distribusi, Logistik & Sarana', spec: 'Pengiriman & instalasi di lokasi', cost: Math.round(target * 0.3) },
-    { item: 'Pelatihan & Pelaporan Berkala', spec: 'Monitoring & evaluasi program', cost: target - Math.round(target * 0.5) - Math.round(target * 0.3) },
-  ];
 
   const contentHtml = `
     <div class="bk-container py-6 sm:py-9">
@@ -163,7 +171,6 @@ export function renderCampaignDetailPage({ root, params }) {
               <a href="#story-section" data-scroll-sec="story-section" class="px-4 py-1.5 rounded-full bg-[#00685B] text-white text-xs font-semibold">Deskripsi Kampanye</a>
               <a href="#updates-section" data-scroll-sec="updates-section" class="px-4 py-1.5 rounded-full bg-[#F2F3FF] text-[#3D4946] hover:text-[#00685B] text-xs font-semibold">Kabar Terbaru (${updates.length})</a>
               <a href="#donors-section" data-scroll-sec="donors-section" class="px-4 py-1.5 rounded-full bg-[#F2F3FF] text-[#3D4946] hover:text-[#00685B] text-xs font-semibold">Donatur (${donorCount})</a>
-              <a href="#budget-section" data-scroll-sec="budget-section" class="px-4 py-1.5 rounded-full bg-[#F2F3FF] text-[#3D4946] hover:text-[#00685B] text-xs font-semibold">Rincian Dana</a>
               <a href="#faq-section" data-scroll-sec="faq-section" class="px-4 py-1.5 rounded-full bg-[#F2F3FF] text-[#3D4946] hover:text-[#00685B] text-xs font-semibold">FAQ (${faqs.length})</a>
             </div>
           </div>
@@ -221,44 +228,6 @@ export function renderCampaignDetailPage({ root, params }) {
               )
               .join('')}
 
-            <!-- Rencana Alokasi Anggaran Terbuka -->
-            <div id="budget-section" class="pt-5 border-t border-[#E2E7FF]">
-              <div class="flex items-center justify-between gap-2 mb-3">
-                <h2 class="text-base sm:text-lg font-bold text-[#131B2E]">Rencana Alokasi Anggaran Terbuka</h2>
-                <span class="px-2.5 py-1 rounded-full bg-[#E6F6EF] text-[#006947] text-[11px] font-bold">Transparansi 100%</span>
-              </div>
-              <p class="text-xs sm:text-sm text-[#3D4946] mb-3">
-                Seluruh dana donasi yang masuk dialokasikan khusus untuk operasional pengadaan kebutuhan program di lokasi.
-              </p>
-              <div class="overflow-x-auto rounded-xl border border-[#E2E7FF] bg-[#FAF8FF]">
-                <table class="w-full text-left text-xs sm:text-sm border-collapse">
-                  <thead>
-                    <tr class="border-b border-[#E2E7FF] text-[#64748B] bg-[#F2F3FF]">
-                      <th class="py-3 px-4 font-semibold">Komponen Pekerjaan</th>
-                      <th class="py-3 px-4 font-semibold">Spesifikasi</th>
-                      <th class="py-3 px-4 font-semibold text-right">Biaya (IDR)</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-[#E2E7FF]">
-                    ${allocationRows
-                      .map(
-                        (r) => `
-                      <tr>
-                        <td class="py-3 px-4 font-semibold text-[#131B2E]">${escapeHtml(r.item)}</td>
-                        <td class="py-3 px-4 text-[#3D4946]">${escapeHtml(r.spec)}</td>
-                        <td class="py-3 px-4 font-bold text-[#131B2E] text-right whitespace-nowrap">${formatRupiah(r.cost)}</td>
-                      </tr>
-                    `
-                      )
-                      .join('')}
-                    <tr class="bg-[#E6F6EF]/60">
-                      <td colspan="2" class="py-3 px-4 font-bold text-[#131B2E]">Total Target Donasi</td>
-                      <td class="py-3 px-4 font-extrabold text-[#00685B] text-right whitespace-nowrap">${formatRupiah(target)}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
 
             <!-- Pertanyaan Sering Diajukan (FAQ Accordion sesuai Figma 16:4388) -->
             <div id="faq-section" class="pt-5 border-t border-[#E2E7FF] space-y-3">
@@ -289,7 +258,9 @@ export function renderCampaignDetailPage({ root, params }) {
           <section id="updates-section" class="bk-card p-6 sm:p-8">
             <div class="flex items-center justify-between gap-4 mb-4">
               <h2 class="text-lg sm:text-xl font-bold text-[#131B2E]">Kabar Terbaru (${updates.length})</h2>
-              <span class="text-xs font-semibold text-[#00685B]">Laporan Lapangan Berkala</span>
+              ${isOwner
+                ? `<button type="button" id="add-update-btn" class="bk-btn bk-btn-outline bk-btn-sm">Tulis Kabar</button>`
+                : `<span class="text-xs font-semibold text-[#00685B]">Laporan Lapangan Berkala</span>`}
             </div>
             ${updates.length
               ? `
@@ -305,6 +276,7 @@ export function renderCampaignDetailPage({ root, params }) {
                       <h3 class="text-sm sm:text-base font-bold text-[#131B2E]">${escapeHtml(u.title)}</h3>
                       <p class="text-sm text-[#3D4946] leading-relaxed">${escapeHtml(u.content)}</p>
                       <p class="text-[11px] font-medium text-[#64748B] pt-1">Oleh: ${escapeHtml(campaign.manager?.name || 'Tim BerbagiKita')}</p>
+                      ${isOwner ? `<button type="button" data-delete-update="${u.id}" class="text-[11px] font-semibold text-[#BA1A1A] hover:underline cursor-pointer">Hapus kabar</button>` : ''}
                     </article>
                   `
                     )
@@ -319,7 +291,7 @@ export function renderCampaignDetailPage({ root, params }) {
             <div class="flex items-center justify-between gap-4 mb-5">
               <div>
                 <h2 class="text-lg sm:text-xl font-bold text-[#131B2E]">Daftar Donatur (${donorCount})</h2>
-                <p class="text-xs sm:text-sm text-[#3D4946]">Menampilkan seluruh ${donorCount} donatur terverifikasi yang telah berdonasi pada kampanye ini.</p>
+                <p class="text-xs sm:text-sm text-[#3D4946]">Menampilkan ${donors.length} donasi terbaru dari total ${donorCount} donasi berhasil pada kampanye ini.</p>
               </div>
               <span class="px-3 py-1 rounded-full bg-[#E0F3EC] text-[#00685B] text-xs font-bold shrink-0">
                 ${donorCount} Donatur
@@ -490,6 +462,70 @@ export function renderCampaignDetailPage({ root, params }) {
   };
   root.querySelector('#share-campaign-btn')?.addEventListener('click', handleShare);
   root.querySelector('#share-top-btn')?.addEventListener('click', handleShare);
+
+  root.querySelector('#add-update-btn')?.addEventListener('click', () => {
+    openModal({
+      title: 'Tulis Kabar Terbaru',
+      maxWidth: 'max-w-lg',
+      contentHtml: `
+        <form id="update-form" class="space-y-4" novalidate>
+          ${renderInputField({ id: 'upd-title', label: 'Judul Kabar', placeholder: 'Contoh: Penyaluran Tahap 1 Selesai', required: true })}
+          ${renderTextarea({ id: 'upd-content', label: 'Isi Kabar', rows: 5, placeholder: 'Ceritakan perkembangan terbaru kepada para donatur...', required: true })}
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" data-modal-close class="bk-btn bk-btn-outline bk-btn-sm">Batal</button>
+            <button type="submit" class="bk-btn bk-btn-primary bk-btn-sm">Terbitkan Kabar</button>
+          </div>
+        </form>
+      `,
+      onMount: (overlay, close) => {
+        const form = overlay.querySelector('#update-form');
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          clearFormErrors(form);
+          const title = form.querySelector('#upd-title').value.trim();
+          const content = form.querySelector('#upd-content').value.trim();
+          let valid = true;
+          if (title.length < 3) {
+            setFieldError(form, 'upd-title', 'Judul kabar minimal 3 karakter.');
+            valid = false;
+          }
+          if (content.length < 10) {
+            setFieldError(form, 'upd-content', 'Isi kabar minimal 10 karakter.');
+            valid = false;
+          }
+          if (!valid) return;
+          const result = await createCampaignUpdate(campaign.id, { title, content });
+          if (!result.ok) {
+            showToast({ title: 'Gagal Menerbitkan Kabar', message: result.message, type: 'error' });
+            return;
+          }
+          close();
+          showToast({ title: 'Kabar Diterbitkan', message: 'Kabar terbaru berhasil ditambahkan.', type: 'success' });
+          await renderCampaignDetailPage({ root, params });
+        });
+      },
+    });
+  });
+
+  root.querySelectorAll('[data-delete-update]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openConfirmDialog({
+        title: 'Hapus Kabar?',
+        message: 'Kabar ini akan dihapus dari halaman kampanye.',
+        confirmLabel: 'Ya, Hapus',
+        cancelLabel: 'Batal',
+        variant: 'danger',
+        onConfirm: async () => {
+          const result = await deleteCampaignUpdate(btn.getAttribute('data-delete-update'));
+          if (!result.ok) {
+            showToast({ title: 'Gagal Menghapus', message: result.message, type: 'error' });
+            return;
+          }
+          await renderCampaignDetailPage({ root, params });
+        },
+      });
+    });
+  });
 
   root.querySelectorAll('[data-scroll-sec]').forEach((link) => {
     link.addEventListener('click', (e) => {

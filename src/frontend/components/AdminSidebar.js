@@ -154,8 +154,8 @@ export function bindAdminSidebarEvents(root = document) {
   }
 
   root.querySelectorAll('[data-admin-logout]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      logoutUser();
+    btn.addEventListener('click', async () => {
+      await logoutUser();
       showToast({ title: 'Logout Berhasil', message: 'Anda telah keluar dari panel pengelola.', type: 'info' });
       navigate('/login');
     });

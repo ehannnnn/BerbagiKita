@@ -5,7 +5,7 @@ import { renderSearchBar, renderStatusBadge, renderTable } from '../components/U
 import { deleteCampaign, getCampaigns, getCategories, getCurrentUser } from '../data/store.js';
 import { bindAdminLayout, renderAdminLayout } from '../layouts/AdminLayout.js';
 
-export function renderAdminCampaignsPage({ root }) {
+export async function renderAdminCampaignsPage({ root }) {
   const managerId = getCurrentUser()?.id ?? null;
   const state = {
     search: '',
@@ -14,9 +14,9 @@ export function renderAdminCampaignsPage({ root }) {
     sort: 'latest',
   };
 
-  function draw() {
-    const categories = getCategories();
-    const allCampaigns = getCampaigns({ managerId });
+  async function draw() {
+    const categories = await getCategories();
+    const allCampaigns = await getCampaigns({ managerId });
 
     // Hitung ringkasan 5 KPI sesuai Figma 16:7910
     const activeCount = allCampaigns.filter((c) => c.status === 'active').length;
@@ -24,7 +24,7 @@ export function renderAdminCampaignsPage({ root }) {
     const reachedCount = allCampaigns.filter((c) => c.target_amount > 0 && c.total_collected >= c.target_amount).length;
     const closedCount = allCampaigns.filter((c) => c.status === 'closed').length;
 
-    const rawFiltered = getCampaigns({
+    const rawFiltered = await getCampaigns({
       search: '',
       categoryId: state.categoryId,
       status: state.status,
@@ -307,12 +307,12 @@ export function renderAdminCampaignsPage({ root }) {
         const target = allCampaigns.find((c) => Number(c.id) === id);
         openConfirmDialog({
           title: 'Hapus Kampanye?',
-          message: `Anda yakin ingin menghapus kampanye "${target?.title || ''}"? Tindakan ini akan menghapus kampanye dari daftar simulasi.`,
+          message: `Anda yakin ingin menghapus kampanye "${target?.title || ''}"? Tindakan ini tidak dapat dibatalkan.`,
           confirmLabel: 'Ya, Hapus',
           cancelLabel: 'Batal',
           variant: 'danger',
-          onConfirm: () => {
-            const result = deleteCampaign(id);
+          onConfirm: async () => {
+            const result = await deleteCampaign(id);
             if (!result.ok) {
               showToast({
                 title: 'Kampanye Tidak Dapat Dihapus',
@@ -326,12 +326,12 @@ export function renderAdminCampaignsPage({ root }) {
               message: `"${target?.title || ''}" telah dihapus.`,
               type: 'success',
             });
-            draw();
+            await draw();
           },
         });
       });
     });
   }
 
-  draw();
+  await draw();
 }

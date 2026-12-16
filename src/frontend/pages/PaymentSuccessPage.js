@@ -5,9 +5,9 @@ import { renderEmptyState } from '../components/UI.js';
 import { getCurrentUser, getTransactionById } from '../data/store.js';
 import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js';
 
-export function renderPaymentSuccessPage({ root, params }) {
+export async function renderPaymentSuccessPage({ root, params }) {
   const user = getCurrentUser();
-  const trx = getTransactionById(params.transactionId);
+  const trx = await getTransactionById(params.transactionId);
 
   if (!user || user.role !== 'donatur') {
     root.innerHTML = renderPublicLayout({

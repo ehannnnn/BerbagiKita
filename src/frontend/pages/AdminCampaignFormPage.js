@@ -30,9 +30,9 @@ const PRESET_IMAGES = [
   { label: 'Sembako', url: '/assets/images/campaign-kemanusiaan.jpg' },
 ];
 
-export function renderAdminCampaignFormPage({ root, params }) {
+export async function renderAdminCampaignFormPage({ root, params }) {
   const isEdit = Boolean(params?.id);
-  const existing = isEdit ? getCampaignById(params.id) : null;
+  const existing = isEdit ? await getCampaignById(params.id) : null;
   const currentUser = getCurrentUser();
 
   if (isEdit && (!existing || !isCampaignOwner(existing, currentUser))) {
@@ -55,8 +55,40 @@ export function renderAdminCampaignFormPage({ root, params }) {
     return;
   }
 
-  const categories = getCategories();
+  const categories = await getCategories();
   let previewImage = existing?.image_url || PRESET_IMAGES[0].url;
+  // Gambar yang akan diunggah: File pilihan pengguna, atau preset (kampanye baru memakai preset pertama)
+  let selectedFile = null;
+  let selectedPreset = isEdit ? null : PRESET_IMAGES[0].url;
+  const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+  async function presetToFile(url) {
+    try {
+      const res = await fetch(url);
+      const blob = await res.blob();
+      const ext = (blob.type.split('/')[1] || 'jpeg').replace('jpeg', 'jpg');
+      return new File([blob], `preset.${ext}`, { type: blob.type });
+    } catch {
+      return null;
+    }
+  }
+
+  const now = new Date();
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const statusOptions =
+    existing?.status === 'active'
+      ? [
+          { value: 'active', label: 'Aktif' },
+          { value: 'closed', label: 'Tutup Kampanye' },
+        ]
+      : existing?.status === 'closed'
+        ? [{ value: 'closed', label: 'Selesai / Ditutup' }]
+        : [
+            { value: 'active', label: 'Langsung Aktif' },
+            { value: 'draft', label: 'Simpan Draf' },
+            { value: 'closed', label: 'Selesai / Ditutup' },
+          ];
   const todayStr = new Date().toISOString().slice(0, 10);
 
   const initialCatName =
@@ -133,14 +165,6 @@ export function renderAdminCampaignFormPage({ root, params }) {
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             ${renderInputField({
-              id: 'camp-start',
-              type: 'date',
-              label: 'Tanggal Mulai',
-              value: existing?.start_date || todayStr,
-              required: true,
-            })}
-
-            ${renderInputField({
               id: 'camp-deadline',
               type: 'date',
               label: 'Batas Waktu Penggalangan',
@@ -154,11 +178,7 @@ export function renderAdminCampaignFormPage({ root, params }) {
             label: 'Status Publikasi',
             value: existing?.status || 'active',
             required: true,
-            options: [
-              { value: 'active', label: 'Langsung Aktif' },
-              { value: 'draft', label: 'Simpan Draf' },
-              { value: 'closed', label: 'Selesai / Ditutup' },
-            ],
+            options: statusOptions,
           })}
 
           ${renderTextarea({
@@ -292,10 +312,18 @@ export function renderAdminCampaignFormPage({ root, params }) {
   fileInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showToast({ title: 'Format Tidak Valid', message: 'Mohon pilih file gambar (JPG/PNG/WebP).', type: 'error' });
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      showToast({ title: 'Format Tidak Valid', message: 'Gunakan file gambar JPG, PNG, atau WebP.', type: 'error' });
+      fileInput.value = '';
       return;
     }
+    if (file.size > MAX_IMAGE_BYTES) {
+      showToast({ title: 'Ukuran Terlalu Besar', message: 'Ukuran gambar maksimal 2 MB.', type: 'error' });
+      fileInput.value = '';
+      return;
+    }
+    selectedFile = file;
+    selectedPreset = null;
     const reader = new FileReader();
     reader.onload = () => {
       previewImage = String(reader.result);
@@ -303,15 +331,16 @@ export function renderAdminCampaignFormPage({ root, params }) {
     };
     reader.readAsDataURL(file);
   });
-
   root.querySelectorAll('[data-preset-img]').forEach((btn) => {
     btn.addEventListener('click', () => {
       previewImage = btn.getAttribute('data-preset-img');
+      selectedPreset = previewImage;
+      selectedFile = null;
       previewEl.src = previewImage;
     });
   });
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearFormErrors(form);
 
@@ -320,7 +349,6 @@ export function renderAdminCampaignFormPage({ root, params }) {
     const status = form.querySelector('#camp-status').value;
     const description = form.querySelector('#camp-description').value.trim();
     const target_amount = Number(form.querySelector('#camp-target').value);
-    const start_date = form.querySelector('#camp-start').value;
     const deadline = form.querySelector('#camp-deadline').value;
 
     let valid = true;
@@ -340,15 +368,11 @@ export function renderAdminCampaignFormPage({ root, params }) {
       setFieldError(form, 'camp-target', 'Target donasi minimal Rp100.000.');
       valid = false;
     }
-    if (!start_date) {
-      setFieldError(form, 'camp-start', 'Tanggal mulai wajib diisi.');
-      valid = false;
-    }
     if (!deadline) {
       setFieldError(form, 'camp-deadline', 'Batas waktu penggalangan wajib diisi.');
       valid = false;
-    } else if (start_date && deadline < start_date) {
-      setFieldError(form, 'camp-deadline', 'Tanggal berakhir harus setelah tanggal mulai.');
+    } else if (deadline <= localToday && !(isEdit && existing?.deadline === deadline)) {
+      setFieldError(form, 'camp-deadline', 'Batas waktu harus setelah hari ini.');
       valid = false;
     }
 
@@ -357,33 +381,34 @@ export function renderAdminCampaignFormPage({ root, params }) {
       return;
     }
 
-    const payload = {
-      title,
-      category_id,
-      status,
-      description,
-      target_amount,
-      start_date,
-      deadline,
-      image_url: previewImage,
-    };
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
 
-    if (isEdit) {
-      const updated = updateCampaign(existing.id, payload);
-      if (!updated) {
-        showToast({ title: 'Gagal Menyimpan', message: 'Kampanye tidak dapat diperbarui. Pastikan Anda adalah Pengelola pemilik kampanye ini.', type: 'error' });
-        return;
-      }
-      showToast({ title: 'Kampanye Diperbarui', message: `"${title}" berhasil disimpan.`, type: 'success' });
-    } else {
-      const created = createCampaign(payload);
-      if (!created) {
-        showToast({ title: 'Gagal Menyimpan', message: 'Kampanye tidak dapat dibuat. Pastikan kategori dipilih dengan benar.', type: 'error' });
-        return;
-      }
-      showToast({ title: 'Kampanye Ditambahkan', message: `"${title}" berhasil diterbitkan.`, type: 'success' });
+    const imageFile = selectedFile || (selectedPreset ? await presetToFile(selectedPreset) : null);
+    const payload = { title, category_id, status, description, target_amount, deadline, imageFile };
+    const result = isEdit ? await updateCampaign(existing.id, payload) : await createCampaign(payload);
+
+    if (submitBtn) submitBtn.disabled = false;
+
+    if (!result.ok) {
+      const fieldMap = {
+        title: 'camp-title',
+        category_id: 'camp-category',
+        description: 'camp-description',
+        target_amount: 'camp-target',
+        deadline: 'camp-deadline',
+      };
+      Object.entries(result.fieldErrors || {}).forEach(([field, message]) => {
+        if (fieldMap[field]) setFieldError(form, fieldMap[field], message);
+      });
+      showToast({ title: 'Gagal Menyimpan', message: result.message, type: 'error' });
+      return;
     }
-
+    showToast(
+      isEdit
+        ? { title: 'Kampanye Diperbarui', message: `"${title}" berhasil disimpan.`, type: 'success' }
+        : { title: 'Kampanye Ditambahkan', message: `"${title}" berhasil disimpan.`, type: 'success' }
+    );
     navigate('/admin/campaigns');
   });
 }

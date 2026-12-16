@@ -91,7 +91,9 @@ export function slugify(text) {
 
 export function exportToCsv(filename, headers, rows) {
   const escapeCell = (cell) => {
-    const str = cell === null || cell === undefined ? '' : String(cell);
+    let str = cell === null || cell === undefined ? '' : String(cell);
+    // Cegah CSV/formula injection: sel teks yang diawali = + - @ dianggap rumus oleh Excel.
+    if (typeof cell === 'string' && /^[=+\-@\t\r]/.test(str)) str = `'${str}`;
     return `"${str.replace(/"/g, '""')}"`;
   };
   const csvLines = [

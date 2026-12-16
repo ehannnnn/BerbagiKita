@@ -129,8 +129,8 @@ export function bindNavbarEvents(root = document) {
     });
   }
 
-  const handleLogout = () => {
-    logoutUser();
+  const handleLogout = async () => {
+    await logoutUser();
     showToast({ title: 'Berhasil Keluar', message: 'Sesi Anda telah diakhiri.', type: 'info' });
     navigate('/login');
   };

@@ -4,7 +4,6 @@ import { openConfirmDialog, openModal, showToast } from '../components/Modal.js'
 import {
   clearFormErrors,
   renderInputField,
-  renderSelect,
   renderTable,
   renderTextarea,
   setFieldError,
@@ -12,17 +11,7 @@ import {
 import { createCategory, deleteCategory, getCategories, updateCategory } from '../data/store.js';
 import { bindAdminLayout, renderAdminLayout } from '../layouts/AdminLayout.js';
 
-const ICON_OPTIONS = [
-  { value: 'book', label: 'Pendidikan (Buku)' },
-  { value: 'medical', label: 'Kesehatan (Medis)' },
-  { value: 'disaster', label: 'Bencana Alam (Sinyal Darurat)' },
-  { value: 'social', label: 'Sosial (Makanan & Komunitas)' },
-  { value: 'humanity', label: 'Kemanusiaan (Global)' },
-  { value: 'leaf', label: 'Lingkungan (Daun)' },
-  { value: 'heart', label: 'Kepedulian (Hati)' },
-];
-
-export function renderAdminCategoriesPage({ root }) {
+export async function renderAdminCategoriesPage({ root }) {
   function openCategoryModal(category = null) {
     const isEdit = Boolean(category);
     openModal({
@@ -45,13 +34,6 @@ export function renderAdminCategoriesPage({ root }) {
             placeholder: 'Penjelasan singkat cakupan kampanye pada kategori ini...',
             required: true,
           })}
-          ${renderSelect({
-            id: 'cat-icon',
-            label: 'Ikon Kategori',
-            value: category?.icon || 'heart',
-            options: ICON_OPTIONS,
-            required: true,
-          })}
           <div class="pt-2 flex justify-end gap-2">
             <button type="button" data-modal-close class="bk-btn bk-btn-outline bk-btn-sm">Batal</button>
             <button type="submit" class="bk-btn bk-btn-primary bk-btn-sm">${isEdit ? 'Simpan Perubahan' : 'Tambah Kategori'}</button>
@@ -60,13 +42,12 @@ export function renderAdminCategoriesPage({ root }) {
       `,
       onMount: (overlay, close) => {
         const form = overlay.querySelector('#category-modal-form');
-        form.addEventListener('submit', (e) => {
+        form.addEventListener('submit', async (e) => {
           e.preventDefault();
           clearFormErrors(form);
 
           const name = form.querySelector('#cat-name').value.trim();
           const description = form.querySelector('#cat-desc').value.trim();
-          const icon = form.querySelector('#cat-icon').value;
 
           let valid = true;
           if (!name || name.length < 3) {
@@ -80,29 +61,31 @@ export function renderAdminCategoriesPage({ root }) {
           if (!valid) return;
 
           if (isEdit) {
-            const updated = updateCategory(category.id, { name, description, icon });
-            if (!updated) {
-              showToast({ title: 'Gagal Menyimpan', message: 'Kategori tidak dapat diperbarui. Pastikan Anda adalah Pengelola.', type: 'error' });
+            const updated = await updateCategory(category.id, { name, description });
+            if (!updated.ok) {
+              if (updated.fieldErrors?.name) setFieldError(form, 'cat-name', updated.fieldErrors.name);
+              showToast({ title: 'Gagal Menyimpan', message: updated.message, type: 'error' });
               return;
             }
             showToast({ title: 'Kategori Diperbarui', message: `Kategori "${name}" berhasil diperbarui.`, type: 'success' });
           } else {
-            const created = createCategory({ name, description, icon });
-            if (!created) {
-              showToast({ title: 'Gagal Menyimpan', message: 'Kategori tidak dapat ditambahkan. Pastikan Anda adalah Pengelola.', type: 'error' });
+            const created = await createCategory({ name, description });
+            if (!created.ok) {
+              if (created.fieldErrors?.name) setFieldError(form, 'cat-name', created.fieldErrors.name);
+              showToast({ title: 'Gagal Menyimpan', message: created.message, type: 'error' });
               return;
             }
             showToast({ title: 'Kategori Ditambahkan', message: `Kategori "${name}" berhasil ditambahkan.`, type: 'success' });
           }
           close();
-          draw();
+          await draw();
         });
       },
     });
   }
 
-  function draw() {
-    const categories = getCategories();
+  async function draw() {
+    const categories = await getCategories();
 
     const columns = [
       {
@@ -194,19 +177,19 @@ export function renderAdminCategoriesPage({ root }) {
           confirmLabel: 'Hapus',
           cancelLabel: 'Batal',
           variant: 'danger',
-          onConfirm: () => {
-            const res = deleteCategory(id);
+          onConfirm: async () => {
+            const res = await deleteCategory(id);
             if (!res.ok) {
               showToast({ title: 'Tidak Dapat Menghapus', message: res.message, type: 'warning' });
               return;
             }
             showToast({ title: 'Kategori Dihapus', message: `Kategori "${name}" berhasil dihapus.`, type: 'success' });
-            draw();
+            await draw();
           },
         });
       });
     });
   }
 
-  draw();
+  await draw();
 }

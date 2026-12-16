@@ -120,7 +120,7 @@ export function renderLoginPage({ root }) {
 
   root.querySelector('#close-login-alert')?.addEventListener('click', hideAlert);
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearFormErrors(form);
     hideAlert();
@@ -146,7 +146,10 @@ export function renderLoginPage({ root }) {
       return;
     }
 
-    const result = loginUser({ email, password });
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    const result = await loginUser({ email, password });
+    if (submitBtn) submitBtn.disabled = false;
     if (!result.ok) {
       setFieldError(form, 'login-password', result.message);
       showAlert(result.message);
@@ -176,7 +179,7 @@ export function renderLoginPage({ root }) {
       contentHtml: `
         <form id="forgot-form" class="space-y-4">
           <p class="text-sm text-[#3D4946] leading-relaxed">
-            Masukkan email akun Anda. Pada mode demo frontend ini, kami akan mensimulasikan pengiriman tautan reset kata sandi.
+            Masukkan email akun Anda. Fitur reset kata sandi belum tersedia pada versi ini; permintaan ini hanya simulasi tampilan.
           </p>
           ${renderInputField({
             id: 'forgot-email',

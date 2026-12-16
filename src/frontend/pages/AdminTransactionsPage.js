@@ -10,7 +10,7 @@ import {
 } from '../data/store.js';
 import { bindAdminLayout, renderAdminLayout } from '../layouts/AdminLayout.js';
 
-export function renderAdminTransactionsPage({ root }) {
+export async function renderAdminTransactionsPage({ root }) {
   const state = {
     search: '',
     status: 'all',
@@ -79,7 +79,7 @@ export function renderAdminTransactionsPage({ root }) {
                 </span>
                 <div class="min-w-0">
                   <p class="text-sm font-bold text-[#131B2E] truncate">${escapeHtml(trx.donor_name)}</p>
-                  <p class="text-xs text-[#64748B] truncate">${escapeHtml(trx.donor_email)} &bull; ${escapeHtml(trx.donor_phone)}</p>
+                  <p class="text-xs text-[#64748B] truncate">${trx.is_anonymous ? 'Donasi anonim' : 'Donatur terdaftar'}</p>
                 </div>
               </div>
               <p class="text-[11px] font-medium text-[#00685B]">
@@ -160,11 +160,11 @@ export function renderAdminTransactionsPage({ root }) {
     `;
   }
 
-  function draw() {
+  async function draw() {
     const managerId = getCurrentUser()?.id ?? null;
-    const allCampaigns = getCampaigns({ managerId });
-    const scopedTransactions = getTransactions({ campaignId: state.campaignId });
-    const filtered = getTransactions({
+    const allCampaigns = await getCampaigns({ managerId });
+    const scopedTransactions = await getTransactions({ campaignId: state.campaignId });
+    const filtered = await getTransactions({
       search: state.search,
       status: state.status,
       method: state.method,
@@ -180,7 +180,8 @@ export function renderAdminTransactionsPage({ root }) {
 
     const sumAmount = (arr) => arr.reduce((acc, t) => acc + Number(t.amount || 0), 0);
 
-    const methods = Array.from(new Set(getTransactions().map((t) => t.payment_method).filter(Boolean)));
+    const allTransactions = await getTransactions();
+    const methods = Array.from(new Set(allTransactions.map((t) => t.payment_method).filter(Boolean)));
     const hasFilter =
       state.search.trim() !== '' ||
       state.status !== 'all' ||
@@ -204,7 +205,7 @@ export function renderAdminTransactionsPage({ root }) {
         render: (t) => `
           <div class="min-w-[155px]">
             <p class="font-bold text-[#131B2E]">${escapeHtml(t.donor_name)}</p>
-            <p class="text-[11px] text-[#64748B]">${escapeHtml(t.donor_email)}${t.is_anonymous ? ' &bull; Anonim' : ''}</p>
+            <p class="text-[11px] text-[#64748B]">${t.is_anonymous ? 'Anonim' : 'Donatur terdaftar'}</p>
           </div>
         `,
       },
@@ -250,7 +251,7 @@ export function renderAdminTransactionsPage({ root }) {
       },
     ];
 
-    const selectedTrx = state.selectedId ? getTransactionById(state.selectedId) : null;
+    const selectedTrx = state.selectedId ? await getTransactionById(state.selectedId) : null;
 
     const contentHtml = `
       <div class="space-y-6">
@@ -262,7 +263,7 @@ export function renderAdminTransactionsPage({ root }) {
           </div>
           <div class="flex flex-wrap items-center gap-2.5">
             <select id="trx-campaign-filter" class="bk-input text-xs sm:text-sm min-w-[220px]">
-              <option value="all" ${state.campaignId === 'all' ? 'selected' : ''}>Semua Kampanye (${getTransactions().length} Trx)</option>
+              <option value="all" ${state.campaignId === 'all' ? 'selected' : ''}>Semua Kampanye (${allTransactions.length} Trx)</option>
               ${allCampaigns
                 .map(
                   (c) =>
@@ -434,12 +435,11 @@ export function renderAdminTransactionsPage({ root }) {
     });
 
     root.querySelector('#trx-export-csv')?.addEventListener('click', () => {
-      const headers = ['Kode Transaksi', 'Tanggal', 'Donatur', 'Email', 'Kampanye', 'Nominal (Rp)', 'Metode', 'Status'];
+      const headers = ['Kode Transaksi', 'Tanggal', 'Donatur', 'Kampanye', 'Nominal (Rp)', 'Metode', 'Status'];
       const rows = filtered.map((t) => [
         t.id,
         formatDate(t.created_at, true),
         t.donor_name,
-        t.donor_email,
         t.campaign.title,
         t.amount,
         t.payment_method,
@@ -475,5 +475,5 @@ export function renderAdminTransactionsPage({ root }) {
     });
   }
 
-  draw();
+  await draw();
 }

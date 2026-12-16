@@ -5,9 +5,9 @@ import { renderEmptyState, renderStatusBadge } from '../components/UI.js';
 import { getTransactionById } from '../data/store.js';
 import { bindAdminLayout, renderAdminLayout } from '../layouts/AdminLayout.js';
 
-export function renderAdminTransactionDetailPage({ root, params }) {
-  function draw() {
-    const trx = getTransactionById(params.id);
+export async function renderAdminTransactionDetailPage({ root, params }) {
+  async function draw() {
+    const trx = await getTransactionById(params.id);
 
     if (!trx) {
       root.innerHTML = renderAdminLayout({
@@ -98,10 +98,8 @@ export function renderAdminTransactionDetailPage({ root, params }) {
                     </span>
                     <div class="min-w-0">
                       <p class="font-bold text-[#131B2E] truncate">${escapeHtml(trx.donor_name)}</p>
-                      <p class="text-xs text-[#64748B] truncate">${escapeHtml(trx.donor_email)}</p>
                     </div>
                   </div>
-                  <p class="mt-2 text-xs text-[#3D4946]">Telepon: ${escapeHtml(trx.donor_phone || '-')}</p>
                   <p class="mt-1 text-xs font-semibold text-[#00685B]">
                     ${trx.is_anonymous ? 'Tampil sebagai Hamba Allah (Anonim) di publik' : 'Nama ditampilkan secara publik'}
                   </p>
@@ -208,5 +206,5 @@ export function renderAdminTransactionDetailPage({ root, params }) {
     });
   }
 
-  draw();
+  await draw();
 }

@@ -5,7 +5,7 @@ import { renderEmptyState, renderSearchBar, renderStatusBadge } from '../compone
 import { getCurrentUser, getTransactions } from '../data/store.js';
 import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js';
 
-export function renderDonationHistoryPage({ root }) {
+export async function renderDonationHistoryPage({ root }) {
   const user = getCurrentUser();
 
   // BR-02 & BR-11: riwayat donasi hanya untuk Donatur yang sudah login.
@@ -50,9 +50,9 @@ export function renderDonationHistoryPage({ root }) {
     status: 'all',
   };
 
-  function draw() {
-    const allUserTransactions = getTransactions();
-    const filtered = getTransactions({
+  async function draw() {
+    const allUserTransactions = await getTransactions();
+    const filtered = await getTransactions({
       search: state.search,
       status: state.status,
     });
@@ -265,5 +265,5 @@ export function renderDonationHistoryPage({ root }) {
     });
   }
 
-  draw();
+  await draw();
 }

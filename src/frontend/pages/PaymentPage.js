@@ -2,12 +2,11 @@ import { copyText, escapeHtml, formatDate, formatRupiah } from '../assets/js/uti
 import { Icons } from '../components/Icons.js';
 import { openConfirmDialog, openModal, showToast } from '../components/Modal.js';
 import { renderEmptyState } from '../components/UI.js';
-import { PAYMENT_METHODS } from '../data/mockData.js';
+import { PAYMENT_METHODS } from '../data/paymentMethods.js';
 import {
   completeTransactionPayment,
   getCurrentUser,
   getTransactionById,
-  updateTransactionMethod,
 } from '../data/store.js';
 import { bindPublicLayout, renderPublicLayout } from '../layouts/PublicLayout.js';
 import { navigate } from '../routes/router.js';
@@ -24,7 +23,7 @@ function renderPaymentGate(root, { title, description, actionLabel, actionHref, 
   bindPublicLayout(root);
 }
 
-export function renderPaymentPage({ root, params }) {
+export async function renderPaymentPage({ root, params }) {
   const user = getCurrentUser();
 
   // BR-02: pembayaran simulasi hanya untuk Donatur yang sudah login.
@@ -49,7 +48,7 @@ export function renderPaymentPage({ root, params }) {
     return;
   }
 
-  let trx = getTransactionById(params.transactionId);
+  let trx = await getTransactionById(params.transactionId);
 
   if (!trx) {
     renderPaymentGate(root, {
@@ -76,7 +75,10 @@ export function renderPaymentPage({ root, params }) {
   }
 
   let selectedMethodId = trx.payment_method || 'QRIS';
-  let remainingSeconds = 15 * 60;
+  // Batas bayar mengikuti server (BR-10: 24 jam sejak donasi dibuat)
+  let remainingSeconds = trx.expires_at
+    ? Math.max(0, Math.floor((new Date(trx.expires_at).getTime() - Date.now()) / 1000))
+    : 24 * 60 * 60;
   let timerHandle = null;
 
   function getMethodObj() {
@@ -84,9 +86,10 @@ export function renderPaymentPage({ root, params }) {
   }
 
   function formatCountdown(secs) {
-    const m = String(Math.floor(secs / 60)).padStart(2, '0');
-    const s = String(secs % 60).padStart(2, '0');
-    return `${m} menit ${s} detik`;
+    const h = Math.floor(secs / 3600);
+    const m = String(Math.floor((secs % 3600) / 60)).padStart(2, '0');
+    const sec = String(secs % 60).padStart(2, '0');
+    return h > 0 ? `${h} jam ${m} menit ${sec} detik` : `${m} menit ${sec} detik`;
   }
 
   function renderMethodBadges(id) {
@@ -348,7 +351,7 @@ export function renderPaymentPage({ root, params }) {
     root.querySelectorAll('[data-select-method]').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedMethodId = btn.getAttribute('data-select-method');
-        trx = updateTransactionMethod(trx.id, selectedMethodId) || trx;
+        trx = { ...trx, payment_method: selectedMethodId }; // metode dikirim ke server saat konfirmasi bayar
         clearInterval(timerHandle);
         render();
       });
@@ -425,8 +428,8 @@ export function renderPaymentPage({ root, params }) {
         <span>Memverifikasi Pembayaran...</span>
       `;
       clearInterval(timerHandle);
-      setTimeout(() => {
-        const result = completeTransactionPayment(trx.id, 'success', selectedMethodId);
+      setTimeout(async () => {
+        const result = await completeTransactionPayment(trx.id, 'success', selectedMethodId);
         if (!result.ok) {
           showToast({ title: 'Pembayaran Gagal Diproses', message: result.message, type: 'error' });
           render();
@@ -444,9 +447,9 @@ export function renderPaymentPage({ root, params }) {
         confirmLabel: 'Ya, Batalkan',
         cancelLabel: 'Lanjutkan Bayar',
         variant: 'danger',
-        onConfirm: () => {
+        onConfirm: async () => {
           clearInterval(timerHandle);
-          const result = completeTransactionPayment(trx.id, 'failed', selectedMethodId);
+          const result = await completeTransactionPayment(trx.id, 'failed', selectedMethodId);
           if (!result.ok) {
             showToast({ title: 'Gagal Membatalkan', message: result.message, type: 'error' });
             render();
@@ -457,7 +460,7 @@ export function renderPaymentPage({ root, params }) {
       });
     });
 
-    timerHandle = setInterval(() => {
+    timerHandle = setInterval(async () => {
       const timerEl = document.getElementById('payment-timer');
       if (!timerEl) {
         clearInterval(timerHandle);
@@ -467,7 +470,7 @@ export function renderPaymentPage({ root, params }) {
       if (remainingSeconds <= 0) {
         clearInterval(timerHandle);
         // BR-10: donasi pending yang melewati batas waktu menjadi expired.
-        completeTransactionPayment(trx.id, 'expired', selectedMethodId);
+        await completeTransactionPayment(trx.id, 'expired', selectedMethodId);
         navigate(`/payment/failed/${trx.id}`);
         return;
       }
