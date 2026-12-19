@@ -214,12 +214,3 @@ container `tailwind`. Edit file di `src/backend` langsung berlaku tanpa build ul
 | `docker ps` / `docker images` | Daftar container dan image |
 | `docker stats` | Pemakaian resource |
 | `docker compose down` | Hentikan container (data volume tetap ada) |
-
-## Akun Demo
-
-Akun demo untuk Pengelola dan Donatur dibuat lewat seeder: [isi setelah seeder dibuat].
-
-## Dokumentasi Lain
-
-- Deployment ke VPS: [docs/deployment.md](docs/deployment.md)
-- Pengujian: [docs/testing.md](docs/testing.md)
